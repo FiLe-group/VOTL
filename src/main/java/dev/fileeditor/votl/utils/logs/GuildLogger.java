@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,11 +32,14 @@ import dev.fileeditor.votl.utils.database.managers.CaseManager.CaseData;
 import dev.fileeditor.votl.utils.database.managers.TicketManager;
 import dev.fileeditor.votl.utils.encoding.EncodingUtil;
 import dev.fileeditor.votl.utils.invite.InviteInfo;
+import dev.fileeditor.votl.utils.message.MessageUtil;
 import net.dv8tion.jda.api.audit.AuditLogChange;
 import net.dv8tion.jda.api.audit.AuditLogEntry;
 import net.dv8tion.jda.api.audit.AuditLogKey;
+import net.dv8tion.jda.api.entities.EmbedType;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.User;
@@ -203,6 +207,54 @@ public class GuildLogger {
 			};
 			if (embed == null) return CompletableFuture.completedFuture(null);
 			return proofData==null ? submitLog(client, embed) : submitLog(client, embed, proofData);
+		}
+
+		/**
+		 * Logs what was said in a message removed with a strike: its content, original embeds and attachments.
+		 * Sent as its own message next to the case log, so the case embed stays the same as any other strike.
+		 *
+		 * @param files   attachments downloaded before the message was deleted
+		 * @param skipped notes about attachments that could not be kept
+		 */
+		public void onStrikeMessage(Guild guild, @NotNull CaseData caseData, @NotNull Message message,
+									@NotNull List<FileUpload> files, @NotNull List<String> skipped) {
+			IncomingWebhookClientImpl client = getWebhookClient(type, guild);
+			if (client == null) return;
+
+			final DiscordLocale locale = App.getInstance().getLocaleUtil().getGuildLocale(guild);
+			final List<String> notes = new ArrayList<>(skipped);
+			// A message holds 10 embeds and 6000 characters of them, link previews are kept as plain links
+			final List<MessageEmbed> original = new ArrayList<>();
+			int length = 0;
+			for (MessageEmbed embed : message.getEmbeds()) {
+				if (embed.getType() != EmbedType.RICH) {
+					if (embed.getUrl() != null) notes.add("Embed: "+embed.getUrl());
+				} else if (original.size() < 8 && length + embed.getLength() <= 1400) {
+					original.add(embed);
+					length += embed.getLength();
+				} else {
+					notes.add("Embed not included: "+embedName(embed));
+				}
+			}
+
+			final List<MessageEmbed> embeds = new ArrayList<>();
+			embeds.add(logUtil.strikeMessageEmbed(locale, caseData, message, notes));
+			embeds.addAll(original);
+
+			client.sendMessageEmbeds(embeds)
+				.addFiles(files)
+				.submit()
+				.<Void>thenApply(_ -> null)
+				.exceptionally(ex -> {
+					log.error("Failed to log message removed by strike.", ex);
+					return null;
+				});
+		}
+
+		private String embedName(MessageEmbed embed) {
+			// Embed may have only an image or fields
+			String name = embed.getTitle() != null ? embed.getTitle() : embed.getDescription();
+			return name == null ? "-" : MessageUtil.limitString(name, 60);
 		}
 
 		public void onStrikesCleared(Guild guild, User target, User mod) {

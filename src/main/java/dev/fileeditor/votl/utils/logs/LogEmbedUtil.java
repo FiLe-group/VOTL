@@ -30,6 +30,7 @@ import net.dv8tion.jda.api.audit.AuditLogChange;
 import net.dv8tion.jda.api.audit.AuditLogEntry;
 import net.dv8tion.jda.api.audit.AuditLogOption;
 import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.User;
@@ -391,6 +392,29 @@ public class LogEmbedUtil {
 			.setColor(AMBER_LIGHT)
 			.addProof(proofFileName)
 			.build();
+	}
+
+	/**
+	 * The removed message of a strike, so the case keeps what was actually said.
+	 * Content, attachments and original embeds are sent next to this embed.
+	 */
+	public MessageEmbed strikeMessageEmbed(DiscordLocale locale, CaseData caseData, Message message, List<String> skippedFiles) {
+		LogEmbedBuilder builder = new LogEmbedBuilder(locale, AMBER_LIGHT)
+			.setHeader("moderation.strike.message", caseData.getTargetTag())
+			.addField("message.author", "<@%s>".formatted(caseData.getTargetId()))
+			.addField("message.channel", "<#%s>".formatted(message.getChannelId()))
+			.addField("moderation.strike.case", String.valueOf(caseData.getLocalIdInt()))
+			.setUser(caseData.getTargetId())
+			.setMod(caseData.getModId())
+			.setFooter("Message ID: %s\nUser ID: %s".formatted(message.getId(), caseData.getTargetId()));
+		if (!message.getContentRaw().isBlank()) {
+			builder.appendDescription("**"+localized(locale, "message.content")+"**:\n")
+				.appendDescription(MessageUtil.limitString(message.getContentRaw().replace("`", "'"), 3500));
+		}
+		if (!skippedFiles.isEmpty()) {
+			builder.addField("moderation.strike.skipped", MessageUtil.limitString(String.join("\n", skippedFiles), 1000), false);
+		}
+		return builder.build();
 	}
 
 	public MessageEmbed strikesClearedEmbed(DiscordLocale locale, String userTag, long userId, long modId) {

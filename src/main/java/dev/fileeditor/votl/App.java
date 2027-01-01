@@ -15,6 +15,7 @@ import dev.fileeditor.votl.listeners.*;
 import dev.fileeditor.votl.menus.ActiveModlogsMenu;
 import dev.fileeditor.votl.menus.ModlogsMenu;
 import dev.fileeditor.votl.menus.ReportMenu;
+import dev.fileeditor.votl.menus.StrikeMessageMenu;
 import dev.fileeditor.votl.metrics.Metrics;
 import dev.fileeditor.votl.metrics.MetricsRateLimiter;
 import dev.fileeditor.votl.middleware.MiddlewareHandler;
@@ -79,6 +80,7 @@ public class App {
 	private final GroupHelper groupHelper;
 	private final AutoModSyncHelper autoModSyncHelper;
 	private final ModerationUtil moderationUtil;
+	private final StrikeUtil strikeUtil;
 	private final LevelUtil levelUtil;
 	private final InviteTracker inviteTracker;
 	private final ZiplineUtil ziplineUtil;
@@ -129,6 +131,7 @@ public class App {
 		checkUtil		= new CheckUtil(this, ownerId);
 		ticketUtil		= new TicketUtil(this);
 		moderationUtil	= new ModerationUtil(dbUtil, localeUtil);
+		strikeUtil		= new StrikeUtil(this);
 		levelUtil		= new LevelUtil(this);
 		inviteTracker	= new InviteTracker();
 		ziplineUtil		= new ZiplineUtil(fileManager);
@@ -165,7 +168,8 @@ public class App {
 			.addContextMenus(
 				new ReportMenu(),
 				new ModlogsMenu(),
-				new ActiveModlogsMenu()
+				new ActiveModlogsMenu(),
+				new StrikeMessageMenu()
 			)
 			.setListener(commandListener)
 			.setBlacklist(blacklist)
@@ -326,6 +330,10 @@ public class App {
 
 	public AutoModSyncHelper getAutoModSyncHelper() {
 		return autoModSyncHelper;
+	}
+
+	public StrikeUtil getStrikeUtil() {
+		return strikeUtil;
 	}
 
 	public ModerationUtil getModerationUtil() {

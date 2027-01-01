@@ -3,6 +3,7 @@ package dev.fileeditor.votl.listeners;
 import static dev.fileeditor.votl.utils.CastUtil.castLong;
 
 import dev.fileeditor.votl.commands.role.CustomRoleCmd;
+import dev.fileeditor.votl.utils.StrikeUtil;
 import dev.fileeditor.votl.utils.database.managers.CustomRoleRequestsManager.CustomRoleRequest;
 import dev.fileeditor.votl.utils.database.managers.CustomRoleSettingsManager.CustomRoleSettings;
 
@@ -1867,6 +1868,18 @@ public class InteractionListener extends ListenerAdapter {
 	public void onModalInteraction(@NotNull ModalInteractionEvent event) {
 		// Check if blacklisted
 		if (bot.getBlacklist().isBlacklisted(event)) return;
+
+		// Opened straight from a context menu, there is no message to edit - the answer is a new ephemeral reply
+		if (event.getModalId().startsWith(StrikeUtil.MESSAGE_MODAL_ID+":")) {
+			String[] modalId = event.getModalId().split(":");
+			event.deferReply(true).queue();
+			try {
+				bot.getStrikeUtil().handleMessageModal(event, Long.parseLong(modalId[1]), Long.parseLong(modalId[2]));
+			} catch (NumberFormatException ex) {
+				sendError(event, "errors.error");
+			}
+			return;
+		}
 
 		if (event.getModalId().startsWith("role_temp") || event.getModalId().startsWith("cr")
 			|| event.getModalId().startsWith("voice")) {

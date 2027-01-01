@@ -28,8 +28,10 @@ public class MiddlewareStack {
 		this.interaction = interaction;
 		this.event = event;
 
-		event.deferReply(interaction.isEphemeralReply()).queue(null,
-			new ErrorHandler().ignore(ErrorResponse.UNKNOWN_INTERACTION));
+		if (interaction.shouldDefer()) {
+			event.deferReply(interaction.isEphemeralReply()).queue(null,
+				new ErrorHandler().ignore(ErrorResponse.UNKNOWN_INTERACTION));
+		}
 
 		middlewares.add(new MiddlewareContainer(runCommand));
 

@@ -284,7 +284,9 @@
 				"cleared": "Strikes cleared | %s",
 				"deleted": "Strike deleted | %s",
 				"amount": "Amount",
-				"case": "Case ID"
+				"case": "Case ID",
+				"message": "Strike | message removed | %s",
+				"skipped": "Not saved"
 			},
 			"change": {
 				"reason": "Case %s | Reason changed | %s",
@@ -3682,6 +3684,16 @@
 		}
 	},
 	"menus": {
+		"strike_message": {
+			"name": "Strike message",
+			"modal_title": "Strike for message",
+			"reason": "Reason",
+			"amount": "Strike amount",
+			"no_reason": "Enter a reason for the strike.",
+			"no_delete": "I can't delete messages in this channel. I need the `View Channel` and `Manage Messages` permissions.",
+			"message_gone": "The message could not be found. It may already be deleted.",
+			"author_left": "The author of the message is no longer on the server."
+		},
 		"report": {
 			"name": "Report message",
 			"done": "Message has been reported to the server moderation!",

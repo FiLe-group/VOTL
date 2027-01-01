@@ -215,5 +215,18 @@ public abstract class Interaction extends Reflectionable {
 	public boolean isEphemeralReply() {
 		return ephemeral;
 	}
+
+	/**
+	 * {@code true} if the interaction is deferred before middlewares run (default).
+	 * <br>{@code false} if the command answers with a modal, which is only possible on an unacknowledged interaction.
+	 */
+	protected boolean deferReply = true;
+
+	/**
+	 * @return If the interaction is deferred automatically.
+	 */
+	public boolean shouldDefer() {
+		return deferReply;
+	}
 	
 }

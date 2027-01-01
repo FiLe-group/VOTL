@@ -6,6 +6,7 @@ import dev.fileeditor.votl.App;
 import dev.fileeditor.votl.middleware.MessageFactory;
 import dev.fileeditor.votl.middleware.MiddlewareStack;
 import net.dv8tion.jda.api.events.interaction.command.GenericCommandInteractionEvent;
+import net.dv8tion.jda.api.utils.messages.MessageCreateData;
 import net.dv8tion.jda.api.utils.messages.MessageEditData;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -62,6 +63,11 @@ public abstract class Middleware {
 	}
 
 	protected void sendError(GenericCommandInteractionEvent event, @NotNull MessageEditData data) {
+		// Interactions that answer with a modal are not deferred, so the first response is the error itself
+		if (!event.isAcknowledged()) {
+			event.reply(MessageCreateData.fromEditData(data)).setEphemeral(true).queue(null, ignoreRest);
+			return;
+		}
 		event.getHook()
 			.editOriginal(data)
 			.setComponents()
