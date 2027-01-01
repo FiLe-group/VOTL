@@ -402,7 +402,7 @@ public class App {
 		
 		LoggerContext lc = (LoggerContext) LoggerFactory.getILoggerFactory();
 		PatternLayoutEncoder ple = new PatternLayoutEncoder();
-		ple.setPattern("%d{dd.MM.yyyy HH:mm:ss} [%thread] [%logger{0}] %ex{10}%n");
+		ple.setPattern("%d{dd.MM.yyyy HH:mm:ss} [%thread] [%logger{0}] %msg%n%ex{10}");
 		ple.setContext(lc);
 		ple.start();
 		webhookAppender = new WebhookAppender();
