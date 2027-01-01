@@ -55,6 +55,11 @@ public class MessageListener extends ListenerAdapter {
 
 		final long guildId = event.getGuild().getIdLong();
 
+		// Ticket - note the first staff reply
+		if (event.getMember() != null && bot.getDBUtil().tickets.isOpenChannel(event.getChannel().getIdLong())) {
+			bot.getTicketUtil().onTicketMessage(event.getMember(), event.getChannel().getIdLong());
+		}
+
 		// Role ticket - fire the delayed reviewer ping on the requester's first reply
 		if (event.getChannelType().isThread()) {
 			long channelId = event.getChannel().getIdLong();

@@ -19,6 +19,7 @@ import dev.fileeditor.votl.objects.CmdModule;
 import dev.fileeditor.votl.objects.constants.CmdCategory;
 import dev.fileeditor.votl.objects.constants.Constants;
 
+import dev.fileeditor.votl.utils.TicketStats;
 import dev.fileeditor.votl.utils.encoding.EncodingUtil;
 import dev.fileeditor.votl.utils.imagegen.renders.ModStatsRender;
 import net.dv8tion.jda.api.EmbedBuilder;
@@ -90,6 +91,8 @@ public class ModStatsCmd extends SlashCommand {
 			guildId, mod.getIdLong(), afterTime.getEpochSecond(), beforeTime.getEpochSecond()
 		);
 
+		TicketStats tickets = getTicketStats(guildId, mod.getIdLong(), afterTime, beforeTime);
+
 		DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneOffset.UTC);
 		String intervalText = "%s\n`%s` - `%s`".formatted(lu.getGuildText(event, path+".title"), formatter.format(afterTime), formatter.format(beforeTime));
 		EmbedBuilder embedBuilder = new EmbedBuilder().setColor(Constants.COLOR_DEFAULT)
@@ -107,6 +110,9 @@ public class ModStatsCmd extends SlashCommand {
 			buildTotal(lu.getGuildText(event, path + ".total"), getTotal(countCases)) +
 			"\n" +
 			buildLine(lu.getGuildText(event, path + ".roles"), countRoles) +
+			(tickets.isEmpty() ? "" :
+				buildLine(lu.getGuildText(event, path + ".first_reply"), tickets.formatReplyTime(lu, lu.getLocale(event))) +
+				buildLine(lu.getGuildText(event, path + ".rating"), tickets.formatRating())) +
 			"```";
 
 		editEmbed(event, embedBuilder.setDescription(builder).build());
@@ -120,12 +126,14 @@ public class ModStatsCmd extends SlashCommand {
 
 		Map<Integer, Integer> countTotal = bot.getDBUtil().cases.countCasesByMod(guildId, modId);
 		final int rolesTotal = bot.getDBUtil().tickets.countTicketsByMod(guildId, modId, true);
-		if (countTotal.isEmpty() && rolesTotal==0) {
+		Instant now = Instant.now();
+		final TicketStats ticketsTotal = getTicketStats(guildId, modId, Instant.EPOCH, now);
+		if (countTotal.isEmpty() && rolesTotal==0 && ticketsTotal.isEmpty()) {
 			editError(event, path+".empty");
 			return;
 		}
-
-		Instant now = Instant.now();
+		final TicketStats tickets30 = getTicketStats(guildId, modId, now.minus(30, ChronoUnit.DAYS), now);
+		final TicketStats tickets7 = getTicketStats(guildId, modId, now.minus(7, ChronoUnit.DAYS), now);
 
 		Map<Integer, Integer> count30 = bot.getDBUtil().cases.countCasesByMod(guildId, modId, now.minus(30, ChronoUnit.DAYS));
 		final int roles30 = bot.getDBUtil().tickets.countTicketsByMod(guildId, modId, now.minus(30, ChronoUnit.DAYS), true);
@@ -143,12 +151,13 @@ public class ModStatsCmd extends SlashCommand {
 
 			final String sevenText = lu.getGuildText(event, path+".seven");
 			final String thirtyText = lu.getGuildText(event, path+".thirty");
+			final var locale = lu.getLocale(event);
+			// Ticket values may be longer than the headers
+			final int length7 = Math.max(sevenText.length()-1, Math.max(tickets7.formatReplyTime(lu, locale).length(), tickets7.formatRating().length()));
+			final int length30 = Math.max(thirtyText.length()-1, Math.max(tickets30.formatReplyTime(lu, locale).length(), tickets30.formatRating().length()));
 			StringBuilder builder = new StringBuilder("```\n#         ")
-				.append(sevenText).append(" | ")
-				.append(thirtyText).append(" | ")
+				.append(String.format("%-"+(length7+1)+"s | %-"+(length30+1)+"s | ", sevenText, thirtyText))
 				.append(lu.getGuildText(event, path+".all")).append("\n");
-			final int length7 = sevenText.length()-1;
-			final int length30 = thirtyText.length()-1;
 
 			builder.append(buildLine(lu.getGuildText(event, path+".strikes"), countStrikes(count7), countStrikes(count30), countStrikes(countTotal), length7, length30))
 				.append(buildLine(lu.getGuildText(event, path+".game_strikes"), getCount(count7, CaseType.GAME_STRIKE), getCount(count30, CaseType.GAME_STRIKE), getCount(countTotal, CaseType.GAME_STRIKE), length7, length30))
@@ -157,14 +166,19 @@ public class ModStatsCmd extends SlashCommand {
 				.append(buildLine(lu.getGuildText(event, path+".bans"), getCount(count7, CaseType.BAN), getCount(count30, CaseType.BAN), getCount(countTotal, CaseType.BAN), length7, length30))
 				.append(buildTotal(lu.getGuildText(event, path+".total"), getTotal(count7), getTotal(count30), getTotal(countTotal), length7, length30))
 				.append("\n")
-				.append(buildLine(lu.getGuildText(event, path+".roles"), roles7, roles30, rolesTotal, length7, length30))
-				.append("```");
+				.append(buildLine(lu.getGuildText(event, path+".roles"), roles7, roles30, rolesTotal, length7, length30));
+			if (!ticketsTotal.isEmpty()) {
+				builder.append(buildLine(lu.getGuildText(event, path+".first_reply"), tickets7.formatReplyTime(lu, locale), tickets30.formatReplyTime(lu, locale), ticketsTotal.formatReplyTime(lu, locale), length7, length30))
+					.append(buildLine(lu.getGuildText(event, path+".rating"), tickets7.formatRating(), tickets30.formatRating(), ticketsTotal.formatRating(), length7, length30));
+			}
+			builder.append("```");
 
 			editEmbed(event, embedBuilder.setDescription(builder.toString()).build());
 		} else {
 			// As image
 			ModStatsRender render = new ModStatsRender(lu.getLocale(event), mod.getName(),
-				countTotal, count30, count7, rolesTotal, roles30, roles7);
+				countTotal, count30, count7, rolesTotal, roles30, roles7,
+				ticketsTotal, tickets30, tickets7);
 
 			final String attachmentName = EncodingUtil.encodeModstats(guildId, mod.getIdLong(), now.getEpochSecond());
 
@@ -186,11 +200,16 @@ public class ModStatsCmd extends SlashCommand {
 		}
 	}
 
-	private String buildLine(String text, int count7, int count30, int countTotal, int length7, int length30) {
+	private TicketStats getTicketStats(long guildId, long modId, Instant from, Instant to) {
+		return TicketStats.ofStaff(
+			bot.getDBUtil().tickets.getTicketTimes(guildId, modId, from.getEpochSecond(), to.getEpochSecond()), modId);
+	}
+
+	private String buildLine(String text, Object count7, Object count30, Object countTotal, int length7, int length30) {
 		return String.format("%-10s %-"+length7+"s |  %-"+length30+"s |  %s\n", text, count7, count30, countTotal);
 	}
 
-	private String buildLine(String text, int count) {
+	private String buildLine(String text, Object count) {
 		return String.format("%-10s %s\n", text, count);
 	}
 

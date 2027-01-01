@@ -684,7 +684,10 @@ public class TicketCmd extends SlashCommand {
 					.setChannelTypes(ChannelType.TEXT),
 				new OptionData(OptionType.INTEGER, "claim_timeout", lu.getText(path+".claim_timeout.help"))
 					.setRequiredRange(0, 1440),
-				new OptionData(OptionType.BOOLEAN, "cloud_transcripts", lu.getText(path+".cloud_transcripts.help"))
+				new OptionData(OptionType.BOOLEAN, "cloud_transcripts", lu.getText(path+".cloud_transcripts.help")),
+				new OptionData(OptionType.BOOLEAN, "ratings", lu.getText(path+".ratings.help")),
+				new OptionData(OptionType.INTEGER, "reply_reminder", lu.getText(path+".reply_reminder.help"))
+					.setRequiredRange(0, 1440)
 			);
 		}
 
@@ -720,6 +723,11 @@ public class TicketCmd extends SlashCommand {
 				response.append(lu.getGuildText(event, path+".view_triage",
 					settings.getTriageChannelId() == null ? "-" : "<#%s>".formatted(settings.getTriageChannelId()),
 					settings.getClaimTimeoutMinutes() == 0 ? lu.getLocalized(event.getUserLocale(), "misc.disabled") : settings.getClaimTimeoutMinutes() + " min"
+				));
+
+				response.append(lu.getGuildText(event, path+".view_support",
+					settings.ratingsEnabled()?Constants.SUCCESS:Constants.FAILURE,
+					settings.getReplyReminderMinutes() == 0 ? lu.getLocalized(event.getUserLocale(), "misc.disabled") : settings.getReplyReminderMinutes() + " min"
 				));
 
 				editEmbed(event, bot.getEmbedUtil().getEmbed()
@@ -841,6 +849,26 @@ public class TicketCmd extends SlashCommand {
 						return;
 					}
 					response.append(lu.getGuildText(event, path+".changed_claim_timeout", minutes == 0 ? lu.getLocalized(event.getUserLocale(), "misc.disabled") : minutes + " min"));
+				}
+				if (event.hasOption("ratings")) {
+					final boolean ratings = event.optBoolean("ratings");
+					try {
+						bot.getDBUtil().ticketSettings.setRatings(event.getGuild().getIdLong(), ratings);
+					} catch (SQLException ex) {
+						editErrorDatabase(event, ex, "ticket settings set ratings");
+						return;
+					}
+					response.append(lu.getGuildText(event, path+".changed_ratings", ratings?Constants.SUCCESS:Constants.FAILURE));
+				}
+				if (event.hasOption("reply_reminder")) {
+					final int minutes = event.optInteger("reply_reminder");
+					try {
+						bot.getDBUtil().ticketSettings.setReplyReminder(event.getGuild().getIdLong(), minutes);
+					} catch (SQLException ex) {
+						editErrorDatabase(event, ex, "ticket settings set reply_reminder");
+						return;
+					}
+					response.append(lu.getGuildText(event, path+".changed_reply_reminder", minutes == 0 ? lu.getLocalized(event.getUserLocale(), "misc.disabled") : minutes + " min"));
 				}
 				if (event.hasOption("cloud_transcripts")) {
 					final boolean zipline = event.optBoolean("cloud_transcripts");

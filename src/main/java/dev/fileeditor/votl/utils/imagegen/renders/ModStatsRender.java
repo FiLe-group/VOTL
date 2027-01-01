@@ -3,6 +3,7 @@ package dev.fileeditor.votl.utils.imagegen.renders;
 import dev.fileeditor.votl.App;
 import dev.fileeditor.votl.objects.CaseType;
 import dev.fileeditor.votl.utils.ColorUtil;
+import dev.fileeditor.votl.utils.TicketStats;
 import dev.fileeditor.votl.utils.file.lang.LocaleUtil;
 import dev.fileeditor.votl.utils.imagegen.Fonts;
 import net.dv8tion.jda.api.interactions.DiscordLocale;
@@ -21,6 +22,7 @@ public class ModStatsRender extends Renderer {
 	private final LocaleUtil lu;
 	private final Map<Integer, Integer> countTotal, count30, count7;
 	private final int roleTotal, role30, role7;
+	private final TicketStats ticketsTotal, tickets30, tickets7;
 	private final String username;
 	private final OffsetDateTime timeCreated;
 
@@ -32,7 +34,10 @@ public class ModStatsRender extends Renderer {
 		Map<Integer, Integer> count7,
 		int roleTotal,
 		int role30,
-		int role7
+		int role7,
+		TicketStats ticketsTotal,
+		TicketStats tickets30,
+		TicketStats tickets7
 	) {
 		this.locale = locale;
 		this.lu = App.getInstance().getLocaleUtil();
@@ -43,6 +48,9 @@ public class ModStatsRender extends Renderer {
 		this.roleTotal = roleTotal;
 		this.role30 = role30;
 		this.role7 = role7;
+		this.ticketsTotal = ticketsTotal;
+		this.tickets30 = tickets30;
+		this.tickets7 = tickets7;
 		this.timeCreated = OffsetDateTime.now();
 	}
 
@@ -54,7 +62,9 @@ public class ModStatsRender extends Renderer {
 	@Override
 	protected BufferedImage handleRender() {
 		final int WIDTH = 600;
-		final int HEIGHT = 400;
+		final String[][] data = generateTableText();
+		// Ticket rows are only there for those who answer tickets
+		final int HEIGHT = 400 + (data.length-9)*30;
 		// Create image
 		final int startingX = 20;
 		final int startingY = 40;
@@ -84,15 +94,16 @@ public class ModStatsRender extends Renderer {
 		g.setFont(Fonts.Roboto.regular.deriveFont(Font.PLAIN, 20F));
 		g.setColor(ColorUtil.decodeHex("#c6c6c6"));
 
-		String[][] data = generateTableText();
-
 		FontMetrics fontMetrics = g.getFontMetrics();
 		final int maxLabelX = fontMetrics.stringWidth(data[2][0])+10;
-		final int maxHeaderX = fontMetrics.stringWidth(data[0][2])+16;
+		int widestValue = 0;
+		for (String[] row : data)
+			for (int col=1;col<4;col++) widestValue = Math.max(widestValue, fontMetrics.stringWidth(row[col]));
+		final int maxHeaderX = widestValue+16;
 		final int nextRowStep = fontMetrics.getHeight()+6;
 
 		int y = startingY+80;
-		for (int row=0;row<9;row++) {
+		for (int row=0;row<data.length;row++) {
 			int x = startingX;
 			g.drawString(data[row][0], x, y);
 			x += maxLabelX;
@@ -111,7 +122,7 @@ public class ModStatsRender extends Renderer {
 	}
 
 	private String[][] generateTableText() {
-		String[][] data = new String[9][4];
+		String[][] data = new String[ticketsTotal.isEmpty() ? 9 : 11][4];
 
 		int total7 = 0;
 		int total30 = 0;
@@ -156,6 +167,16 @@ public class ModStatsRender extends Renderer {
 		data[8][1] = String.valueOf(role7);
 		data[8][2] = String.valueOf(role30);
 		data[8][3] = String.valueOf(roleTotal);
+		// Ticket rows
+		if (!ticketsTotal.isEmpty()) {
+			TicketStats[] stats = {tickets7, tickets30, ticketsTotal};
+			data[9][0] = getText("first_reply");
+			data[10][0] = getText("rating");
+			for (int i=0;i<stats.length;i++) {
+				data[9][i+1] = stats[i].formatReplyTime(lu, locale);
+				data[10][i+1] = stats[i].formatRating();
+			}
+		}
 
 		return data;
 	}

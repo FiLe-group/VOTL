@@ -198,6 +198,10 @@ public class InteractionListener extends ListenerAdapter {
 						case "cancel" -> runButtonInteraction(event, Cooldown.BUTTON_TICKET_CANCEL, () -> buttonTicketCloseCancel(event));
 						case "claim" -> runButtonInteraction(event, Cooldown.BUTTON_TICKET_CLAIM, () -> buttonTicketClaim(event));
 						case "unclaim" -> runButtonInteraction(event, Cooldown.BUTTON_TICKET_UNCLAIM, () -> buttonTicketUnclaim(event));
+						// Sent to the author in direct messages, once the ticket is closed
+						case "rate" -> {
+							if (actions.length > 3) runButtonInteraction(event, null, () -> buttonTicketRate(event, castLong(actions[2]), Integer.parseInt(actions[3])));
+						}
 						// Buttons on the role request card in the triage channel, the ticket is in the ID
 						case "take" -> {
 							if (actions.length > 2) runButtonInteraction(event, Cooldown.BUTTON_TICKET_CLAIM, () -> buttonRoleTake(event, castLong(actions[2])));
@@ -946,6 +950,20 @@ public class InteractionListener extends ListenerAdapter {
 			.setDescription(lu.getGuildText(event, "ticket.autoclose_cancel"))
 			.build();
 		event.getHook().editOriginalEmbeds(embed).setComponents().queue();
+	}
+
+	private void buttonTicketRate(ButtonInteractionEvent event, long channelId, int rating) {
+		Integer saved;
+		try {
+			saved = bot.getTicketUtil().rateTicket(channelId, event.getUser(), rating);
+		} catch (SQLException ex) {
+			sendError(event, "errors.database", "ticket rating");
+			return;
+		}
+		String text = saved == null
+			? lu.getLocalized(event.getUserLocale(), "ticket.rating.unavailable")
+			: lu.getLocalized(event.getUserLocale(), "ticket.rating.done").formatted("⭐".repeat(saved));
+		event.getHook().editOriginal(text).setComponents().queue();
 	}
 
 	// Ticket management

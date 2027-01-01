@@ -1,8 +1,12 @@
 package dev.fileeditor.votl.utils.message;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.time.temporal.Temporal;
 import java.util.HashMap;
 import java.util.Optional;
@@ -249,6 +253,20 @@ public class TimeUtil {
 			lu.getLocalized(locale, "misc.permanently")
 			:
 			lu.getLocalized(locale, "misc.temporary").formatted(formatTime(startTime.plus(duration), false));
+	}
+
+	private static final DateTimeFormatter dateInputFormatter = DateTimeFormatter.ofPattern("dd/MM/uuuu")
+		.withResolverStyle(ResolverStyle.STRICT);
+
+	/**
+	 * Parses a user-entered date, e.g. {@code 31/12/2222}, as midnight UTC on that day.
+	 */
+	public static Instant stringToDate(String text) throws FormatterException {
+		try {
+			return LocalDate.parse(text.trim(), dateInputFormatter).atStartOfDay(ZoneOffset.UTC).toInstant();
+		} catch (DateTimeParseException ex) {
+			throw new FormatterException("errors.formatter.bad_date");
+		}
 	}
 
 }

@@ -40,7 +40,8 @@
 			"except_seconds": "Provided time can't be specified in seconds",
 			"no_multip": "Could not get time multiplication from given character",
 			"parse_long": "Could not parse provided time due to overflow or other error",
-			"long_overflow": "Provided time too big, long overflow"
+			"long_overflow": "Provided time too big, long overflow",
+			"bad_date": "Could not parse provided date, expected format dd/mm/yyyy"
 		},
 		"interaction": {
 			"no_values": "None of the values has been selected.",
@@ -95,7 +96,10 @@
 			"d5": "days",
 			"w1": "week",
 			"w2": "weeks",
-			"w5": "weeks"
+			"w5": "weeks",
+			"d": "d",
+			"h": "h",
+			"m": "m"
 		},
 		"permanently": "permanently",
 		"temporary": "until %s",
@@ -198,7 +202,13 @@
 		"role_header": "**provide the following information:**",
 		"role_proof": "Proofs as requested by moderator.",
 		"role_footer": "*After the issuance of roles - the request will be deleted.*\n*Do not close the ticket, wait for the moderator!*",
-		"autoclose_cancel": "The automated close on this ticket has been cancelled."
+		"autoclose_cancel": "The automated close on this ticket has been cancelled.",
+		"reply_reminder": "This ticket was opened %s and is still waiting for a reply.",
+		"rating": {
+			"ask": "How was the support you received? Rate it from 1 (bad) to 5 (great).",
+			"done": "Thank you for your rating! %s",
+			"unavailable": "This ticket can no longer be rated."
+		}
 	},
 	"logger_embed": {
 		"pm": {
@@ -333,7 +343,10 @@
 			"roles_title": "Roles issued | %s",
 			"roles": "Assigned roles",
 			"created": "Ticket Created",
-			"ticket_name": "Ticket's name"
+			"ticket_name": "Ticket's name",
+			"rated_title": "Ticket rated | %s",
+			"rated_staff": "Staff member",
+			"rated_ticket": "Ticket"
 		},
 		"role": {
 			"name": "Role logs",
@@ -1985,7 +1998,9 @@
 				"strikes": "Strike",
 				"game_strikes": "Gm strikes",
 				"roles": "Roles",
-				"total": "Total"
+				"total": "Total",
+				"first_reply": "1st reply",
+				"rating": "Rating"
 			},
 			"blacklist": {
 				"help": "Manage group's blacklist",
@@ -2772,7 +2787,18 @@
 					"changed_triage": "\n> Role requests are announced in %s. Reviewers are added to the ticket when they take it.",
 					"changed_claim_timeout": "\n> Request reminder timeout: **%s**",
 					"view_triage": "\n\n> Triage channel: %s\n> Request reminder timeout: **%s**",
-					"cloud_not_configured": "File cloud upload is not configured for this bot. Ask the bot owner to set it up."
+					"cloud_not_configured": "File cloud upload is not configured for this bot. Ask the bot owner to set it up.",
+					"ratings": {
+						"name": "ratings",
+						"help": "Ask the author to rate the support after the ticket is closed?"
+					},
+					"reply_reminder": {
+						"name": "reply_reminder",
+						"help": "Minutes without a staff reply until support is pinged again, up to 3 times (0 - off)"
+					},
+					"changed_ratings": "\n> Ask the author for a rating: %s",
+					"changed_reply_reminder": "\n> Remind about tickets without a reply: **%s**",
+					"view_support": "\n\n> Ask the author for a rating: %s\n> Remind about tickets without a reply: **%s**"
 				}
 			},
 			"close": {
@@ -2811,6 +2837,31 @@
 				},
 				"failed": "Unable to add selected user.",
 				"done": "Removed {target} from this ticket."
+			},
+			"tstats": {
+				"help": "Ticket response times and ratings",
+				"usage": "tstats [@User] [start date] [end date]",
+				"user": {
+					"name": "user",
+					"help": "Only what this staff member did"
+				},
+				"start_date": {
+					"name": "start_date",
+					"help": "Enter start date (day/month/year), 30 days back by default"
+				},
+				"end_date": {
+					"name": "end_date",
+					"help": "Enter end date (day/month/year)"
+				},
+				"wrong_date": "Wrong dates provided (before and after inputs).",
+				"empty": "No tickets in this period. Tickets opened before response times were added are not counted.",
+				"title": "Ticket statistics",
+				"total": "All tickets",
+				"roles": "Role requests",
+				"staff": "Staff",
+				"ticket_line": "Opened: **%d**\nFirst reply: **%s** (%d tickets)\nClosed in: **%s** (%d tickets)\nRating: **%s**",
+				"staff_line": "first replies: **%d**, time: **%s**, rating: **%s**",
+				"note": "Times are medians: half of the tickets were faster. The number of ratings is in brackets."
 			}
 		},
 		"roles": {

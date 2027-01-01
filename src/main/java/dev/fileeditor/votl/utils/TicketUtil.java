@@ -9,8 +9,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import dev.fileeditor.votl.App;
+import dev.fileeditor.votl.objects.AccessPermission;
 import dev.fileeditor.votl.objects.constants.Constants;
 import dev.fileeditor.votl.utils.database.DBUtil;
 import dev.fileeditor.votl.utils.database.managers.TicketManager;
@@ -36,6 +39,7 @@ import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.requests.ErrorResponse;
 import net.dv8tion.jda.api.requests.Route;
+import net.dv8tion.jda.api.utils.TimeFormat;
 import net.dv8tion.jda.api.utils.data.DataObject;
 import net.dv8tion.jda.internal.requests.RestActionImpl;
 import org.jetbrains.annotations.NotNull;
@@ -167,11 +171,15 @@ public class TicketUtil {
 
 					bot.JDA.retrieveUserById(authorId).queue(user -> user.openPrivateChannel().queue(pm -> {
 						MessageEmbed embed = bot.getLogEmbedUtil().ticketClosedPmEmbed(guild.getLocale(), channel, now, userClosed, finalReason, transcript);
-						if (transcript == null || transcript.url() != null) {
-							pm.sendMessageEmbeds(embed).queue(null, new ErrorHandler().ignore(ErrorResponse.CANNOT_SEND_TO_USER));
-						} else {
-							pm.sendMessageEmbeds(embed).setFiles(transcript.transcript().toFileUpload()).queue(null, new ErrorHandler().ignore(ErrorResponse.CANNOT_SEND_TO_USER));
+						var action = pm.sendMessageEmbeds(embed);
+						if (transcript != null && transcript.url() == null) {
+							action = action.setFiles(transcript.transcript().toFileUpload());
 						}
+						if (shouldAskRating(guild, channel.getIdLong())) {
+							action = action.setContent(bot.getLocaleUtil().getLocalized(bot.getLocaleUtil().getGuildLocale(guild), "ticket.rating.ask"))
+								.setComponents(buildRatingRow(channel.getIdLong()));
+						}
+						action.queue(null, new ErrorHandler().ignore(ErrorResponse.CANNOT_SEND_TO_USER));
 					}));
 
 					bot.getGuildLogger().ticket.onClose(guild, channel, userClosed, authorId, finalReason, transcript);
@@ -180,6 +188,91 @@ public class TicketUtil {
 			);
 		} catch (Throwable t) {
 			failureHandler.accept(t);
+		}
+	}
+
+	// ---------- Ratings, first reply ----------
+
+	public static final int MAX_RATING = 5;
+
+	// Times support is pinged again about one unanswered ticket
+	private static final int MAX_REPLY_REMINDERS = 3;
+
+	private boolean shouldAskRating(Guild guild, long channelId) {
+		if (!db.getTicketSettings(guild).ratingsEnabled()) return false;
+		TicketManager.RatedTicket ticket = db.tickets.getRatedTicket(channelId);
+		return ticket != null && ticket.canRate();
+	}
+
+	private ActionRow buildRatingRow(long channelId) {
+		return ActionRow.of(IntStream.rangeClosed(1, MAX_RATING)
+			.mapToObj(n -> Button.secondary("ticket:rate:%d:%d".formatted(channelId, n), String.valueOf(n)).withEmoji(Emoji.fromUnicode("⭐")))
+			.toList());
+	}
+
+	/**
+	 * Saves the author's rating. Pressing again, or on another copy of the message, keeps the first one.
+	 * @return the saved rating, {@code null} if this is not the user's ticket
+	 */
+	@Nullable
+	public Integer rateTicket(long channelId, @NotNull User user, int rating) throws SQLException {
+		TicketManager.RatedTicket ticket = db.tickets.getRatedTicket(channelId);
+		if (ticket == null || ticket.userId() != user.getIdLong() || rating < 1 || rating > MAX_RATING) return null;
+		if (ticket.rating() != null) return ticket.rating();
+		if (!ticket.canRate()) return null;
+
+		db.tickets.setRating(channelId, user.getIdLong(), rating);
+		Guild guild = bot.JDA.getGuildById(ticket.guildId());
+		if (guild != null) {
+			bot.getGuildLogger().ticket.onRated(guild, user, ticket, db.ticketTags.getTagText(ticket.tagId()), rating);
+		}
+		return rating;
+	}
+
+	/** Notes when staff first replied. Anyone else added to the ticket does not count. */
+	public void onTicketMessage(@NotNull Member member, long channelId) {
+		Long authorId = db.tickets.getUnansweredAuthor(channelId);
+		if (authorId == null || authorId == member.getIdLong()) return;
+		if (isTicketStaff(member, channelId)) db.tickets.setStaffReplied(channelId, member.getIdLong());
+	}
+
+	private boolean isTicketStaff(Member member, long channelId) {
+		Integer tagId = db.tickets.getTag(channelId);
+		if (tagId == null) return false;
+		List<Long> supportRoleIds = tagId == 0 ? db.getTicketSettings(member.getGuild()).getRoleSupportIds() : getSupportRoleIds(tagId);
+		return member.getRoles().stream().anyMatch(role -> supportRoleIds.contains(role.getIdLong()))
+			|| bot.getCheckUtil().resolve(member).has(AccessPermission.TICKET_SUPPORT);
+	}
+
+	private List<Long> getSupportRoleIds(int tagId) {
+		return Stream.of(db.ticketTags.getSupportRolesString(tagId).split(";"))
+			.filter(v -> !v.isBlank())
+			.map(Long::parseLong)
+			.toList();
+	}
+
+	/** Pings support again about tickets nobody replied to - only the claimer, if there is one. Role requests have their own reminders. */
+	public void checkUnansweredTickets() {
+		long now = Instant.now().getEpochSecond();
+		var lu = bot.getLocaleUtil();
+		for (TicketManager.UnansweredTicket t : db.tickets.getUnansweredTickets(MAX_REPLY_REMINDERS)) {
+			Guild guild = bot.JDA.getGuildById(t.guildId());
+			if (guild == null) continue;
+			int minutes = db.getTicketSettings(guild).getReplyReminderMinutes();
+			if (minutes <= 0 || now - t.waitingSince() < minutes * 60L) continue;
+			GuildMessageChannel channel = bot.JDA.getChannelById(GuildMessageChannel.class, t.channelId());
+			if (channel == null || !channel.canTalk()) continue;
+
+			String mentions = t.claimedBy() != null
+				? "<@%d>".formatted(t.claimedBy())
+				: getSupportRoleIds(t.tagId()).stream().map("<@&%d>"::formatted).collect(Collectors.joining(" "));
+			if (mentions.isEmpty()) continue; // Nobody to remind
+
+			db.tickets.addReplyReminder(t.channelId());
+			channel.sendMessage(mentions + " " + lu.getLocalized(lu.getGuildLocale(guild), "ticket.reply_reminder")
+					.formatted(TimeFormat.RELATIVE.atTimestamp(t.createdAt() * 1000)))
+				.setAllowedMentions(EnumSet.of(Message.MentionType.ROLE, Message.MentionType.USER))
+				.queue(null, new ErrorHandler().ignore(ErrorResponse.UNKNOWN_CHANNEL));
 		}
 	}
 
@@ -542,6 +635,8 @@ public class TicketUtil {
 		refreshRoleTicket(threadId);
 
 		TicketManager.RoleTicket t = db.tickets.getRoleTicket(threadId);
+		// Approving without a word is an answer too
+		if (t != null && t.modId() != null) db.tickets.setStaffReplied(threadId, t.modId());
 		if (t == null || t.closed() || t.roleIds().contains(TicketManager.OTHER_ROLE)) return;
 		Guild guild = bot.JDA.getGuildById(t.guildId());
 		if (guild == null) return;

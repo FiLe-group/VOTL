@@ -35,6 +35,12 @@ public class TicketManager extends LiteBase {
 		.expireAfterAccess(1, TimeUnit.HOURS)
 		.build();
 
+	// Tickets that need no first staff reply recorded anymore - already have one, closed, or older than the tracking. All are final.
+	private final Cache<Long, Boolean> answeredCache = Caffeine.newBuilder()
+		.maximumSize(Constants.DEFAULT_CACHE_SIZE)
+		.expireAfterAccess(1, TimeUnit.HOURS)
+		.build();
+
 	// Channels of open tickets. Checked on every message in threads, most of which are not tickets.
 	private final Set<Long> openChannels = ConcurrentHashMap.newKeySet();
 
@@ -61,8 +67,8 @@ public class TicketManager extends LiteBase {
 	// add new ticket
 	public void addRoleTicket(int ticketId, long userId, long guildId, long channelId, String roleIds, Duration replyTime, boolean pinged) {
 		try {
-			execute("INSERT INTO %s(ticketId, userId, guildId, channelId, tagId, roleIds, replyWait, rolePinged) VALUES (%d, %s, %s, %s, 0, %s, %d, %d)"
-				.formatted(table, ticketId, userId, guildId, channelId, quote(roleIds), replyTime.isPositive() ? Instant.now().plus(replyTime).getEpochSecond() : 0, pinged ? 1 : 0));
+			execute("INSERT INTO %s(ticketId, userId, guildId, channelId, tagId, roleIds, replyWait, rolePinged, createdAt) VALUES (%d, %s, %s, %s, 0, %s, %d, %d, %d)"
+				.formatted(table, ticketId, userId, guildId, channelId, quote(roleIds), replyTime.isPositive() ? Instant.now().plus(replyTime).getEpochSecond() : 0, pinged ? 1 : 0, Instant.now().getEpochSecond()));
 			openChannels.add(channelId);
 		} catch (SQLException ignored) {}
 		tagCache.invalidate(channelId);
@@ -70,8 +76,8 @@ public class TicketManager extends LiteBase {
 
 	public void addTicket(int ticketId, long userId, long guildId, long channelId, int tagId, Duration replyTime) {
 		try {
-			execute("INSERT INTO %s(ticketId, userId, guildId, channelId, tagId, replyWait) VALUES (%d, %s, %s, %s, %d, %d)"
-				.formatted(table, ticketId, userId, guildId, channelId, tagId, replyTime.isPositive() ? Instant.now().plus(replyTime).getEpochSecond() : 0));
+			execute("INSERT INTO %s(ticketId, userId, guildId, channelId, tagId, replyWait, createdAt) VALUES (%d, %s, %s, %s, %d, %d, %d)"
+				.formatted(table, ticketId, userId, guildId, channelId, tagId, replyTime.isPositive() ? Instant.now().plus(replyTime).getEpochSecond() : 0, Instant.now().getEpochSecond()));
 			openChannels.add(channelId);
 		} catch (SQLException ignored) {}
 		tagCache.invalidate(channelId);
@@ -301,6 +307,104 @@ public class TicketManager extends LiteBase {
 		try {
 			execute("UPDATE %s SET controlMessageId=%d WHERE (channelId=%d AND tagId=0)".formatted(table, messageId, channelId));
 		} catch (SQLException ignored) {}
+	}
+
+	// First reply, reminders and ratings. Tickets opened before these were tracked have no createdAt and are left out.
+
+	/** Author of a ticket still waiting for its first staff reply, or {@code null} when there is nothing to wait for. */
+	public @Nullable Long getUnansweredAuthor(long channelId) {
+		if (answeredCache.getIfPresent(channelId) != null) return null;
+		Long userId = selectOne("SELECT userId FROM %s WHERE (channelId=%d AND closed=0 AND createdAt IS NOT NULL AND staffRepliedAt IS NULL)"
+			.formatted(table, channelId), "userId", Long.class);
+		if (userId == null) answeredCache.put(channelId, true);
+		return userId;
+	}
+
+	/** Records the first staff reply, later ones change nothing. */
+	public void setStaffReplied(long channelId, long staffId) {
+		try {
+			execute("UPDATE %s SET staffRepliedAt=%d, staffRepliedBy=%d WHERE (channelId=%d AND createdAt IS NOT NULL AND staffRepliedAt IS NULL)"
+				.formatted(table, Instant.now().getEpochSecond(), staffId, channelId));
+			answeredCache.put(channelId, true);
+		} catch (SQLException ignored) {}
+	}
+
+	/**
+	 * Open ticket, not a role request, that no staff member has replied to.
+	 * @param waitingSince when it was opened, or when staff was last reminded about it - epoch seconds
+	 */
+	public record UnansweredTicket(long channelId, long guildId, int tagId, long createdAt, long waitingSince, @Nullable Long claimedBy) {}
+
+	public List<UnansweredTicket> getUnansweredTickets(int maxReminders) {
+		return select("SELECT * FROM %s WHERE (closed=0 AND tagId>0 AND createdAt IS NOT NULL AND staffRepliedAt IS NULL AND reminders<%d)"
+				.formatted(table, maxReminders), Set.of("channelId", "guildId", "tagId", "createdAt", "claimTime", "modId"))
+			.stream()
+			.map(data -> {
+				long createdAt = CastUtil.castLong(data.get("createdAt"));
+				return new UnansweredTicket(
+					CastUtil.castLong(data.get("channelId")), CastUtil.castLong(data.get("guildId")), (Integer) data.get("tagId"),
+					createdAt, Math.max(createdAt, CastUtil.getOrDefault(data.get("claimTime"), 0L)), CastUtil.castLong(data.get("modId"))
+				);
+			})
+			.toList();
+	}
+
+	public void addReplyReminder(long channelId) {
+		try {
+			execute("UPDATE %s SET reminders=reminders+1, claimTime=%d WHERE (channelId=%d AND tagId>0)"
+				.formatted(table, Instant.now().getEpochSecond(), channelId));
+		} catch (SQLException ignored) {}
+	}
+
+	/**
+	 * @param staffId who the rating is about - the claimer, or else whoever replied first. {@code null} if nobody replied
+	 */
+	public record RatedTicket(int ticketId, int tagId, long guildId, long userId, @Nullable Long staffId, @Nullable Integer rating) {
+		/** There is somebody to rate other than the author, and it was not done yet. */
+		public boolean canRate() {
+			return rating == null && staffId != null && staffId != userId;
+		}
+	}
+
+	public @Nullable RatedTicket getRatedTicket(long channelId) {
+		Map<String, Object> data = selectOne(
+			"SELECT ticketId, tagId, guildId, userId, rating, CASE WHEN staffRepliedBy IS NULL THEN NULL ELSE COALESCE(modId, staffRepliedBy) END AS staffId FROM %s WHERE (channelId=%d)"
+				.formatted(table, channelId), Set.of("ticketId", "tagId", "guildId", "userId", "rating", "staffId"));
+		return data == null ? null : new RatedTicket(
+			(Integer) data.get("ticketId"), (Integer) data.get("tagId"),
+			CastUtil.castLong(data.get("guildId")), CastUtil.castLong(data.get("userId")),
+			CastUtil.castLong(data.get("staffId")), (Integer) data.get("rating")
+		);
+	}
+
+	/** Only the author's first rating counts. */
+	public void setRating(long channelId, long userId, int rating) throws SQLException {
+		execute("UPDATE %s SET rating=%d WHERE (channelId=%d AND userId=%d AND rating IS NULL)".formatted(table, rating, channelId, userId));
+	}
+
+	/**
+	 * What the ticket statistics are made of. Times are epoch seconds, {@code null} if it did not happen.
+	 * @param modId claimer, on a role request the approver
+	 */
+	public record TicketTimes(int tagId, long createdAt, @Nullable Long repliedAt, @Nullable Long repliedBy,
+							  @Nullable Long modId, @Nullable Long closedAt, @Nullable Integer rating) {}
+
+	/**
+	 * Tickets of the guild opened within [fromEpoch, toEpoch).
+	 * @param staffId only the ones this member claimed or replied to first, {@code null} for all
+	 */
+	public List<TicketTimes> getTicketTimes(long guildId, @Nullable Long staffId, long fromEpoch, long toEpoch) {
+		String staffFilter = staffId == null ? "" : " AND (modId=%1$d OR staffRepliedBy=%1$d)".formatted(staffId);
+		return select("SELECT * FROM %s WHERE (guildId=%d AND createdAt>=%d AND createdAt<%d%s)"
+				.formatted(table, guildId, fromEpoch, toEpoch, staffFilter),
+				Set.of("tagId", "createdAt", "staffRepliedAt", "staffRepliedBy", "modId", "timeClosed", "rating"))
+			.stream()
+			.map(data -> new TicketTimes(
+				(Integer) data.get("tagId"), CastUtil.castLong(data.get("createdAt")),
+				CastUtil.castLong(data.get("staffRepliedAt")), CastUtil.castLong(data.get("staffRepliedBy")),
+				CastUtil.castLong(data.get("modId")), CastUtil.castLong(data.get("timeClosed")), (Integer) data.get("rating")
+			))
+			.toList();
 	}
 
 	public int countTicketsByMod(long guildId, long modId, long afterEpoch, long beforeEpoch, boolean roleTag) {

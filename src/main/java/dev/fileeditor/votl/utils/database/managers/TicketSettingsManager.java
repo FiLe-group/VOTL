@@ -24,7 +24,8 @@ public class TicketSettingsManager extends LiteBase {
 		"rowName1", "rowName2", "rowName3",
 		"otherRole", "roleSupport", "deletePing",
 		"allowClose", "transcripts", "delayRolePing",
-		"zipline", "triageChannel", "claimTimeout"
+		"zipline", "triageChannel", "claimTimeout",
+		"ratings", "replyReminder"
 	);
 
 	// Cache
@@ -122,14 +123,26 @@ public class TicketSettingsManager extends LiteBase {
 		execute("INSERT INTO %s(guildId, claimTimeout) VALUES (%d, %d) ON CONFLICT(guildId) DO UPDATE SET claimTimeout=%<d".formatted(table, guildId, minutes));
 	}
 
+	/** @param ratings ask the author to rate the support once a ticket is closed */
+	public void setRatings(long guildId, boolean ratings) throws SQLException {
+		invalidateCache(guildId);
+		execute("INSERT INTO %s(guildId, ratings) VALUES (%d, %d) ON CONFLICT(guildId) DO UPDATE SET ratings=%<d".formatted(table, guildId, ratings ? 1 : 0));
+	}
+
+	/** @param minutes how long a ticket may wait for its first staff reply before support is pinged again, {@code 0} - off */
+	public void setReplyReminder(long guildId, int minutes) throws SQLException {
+		invalidateCache(guildId);
+		execute("INSERT INTO %s(guildId, replyReminder) VALUES (%d, %d) ON CONFLICT(guildId) DO UPDATE SET replyReminder=%<d".formatted(table, guildId, minutes));
+	}
+
 	private void invalidateCache(long guildId) {
 		cache.invalidate(guildId);
 	}
 
 	public static class TicketSettings {
-		private final int autocloseTime, timeToReply, claimTimeout;
+		private final int autocloseTime, timeToReply, claimTimeout, replyReminder;
 		private final Long triageChannelId;
-		private final boolean autocloseLeft, otherRoles, deletePings, delayRolePing, zipline;
+		private final boolean autocloseLeft, otherRoles, deletePings, delayRolePing, zipline, ratings;
 		private final List<String> rowText;
 		private final List<Long> roleSupportIds;
 		private final AllowClose allowClose;
@@ -149,6 +162,8 @@ public class TicketSettingsManager extends LiteBase {
 			this.zipline = false;
 			this.triageChannelId = null;
 			this.claimTimeout = 0;
+			this.ratings = false;
+			this.replyReminder = 0;
 		}
 
 		public TicketSettings(Map<String, Object> data) {
@@ -179,6 +194,8 @@ public class TicketSettingsManager extends LiteBase {
 			this.zipline = getOrDefault(data.get("zipline"), 0) == 1;
 			this.triageChannelId = data.get("triageChannel") == null ? null : getOrDefault(data.get("triageChannel"), 0L);
 			this.claimTimeout = getOrDefault(data.get("claimTimeout"), 0);
+			this.ratings = getOrDefault(data.get("ratings"), 0) == 1;
+			this.replyReminder = getOrDefault(data.get("replyReminder"), 0);
 		}
 
 		/** Channel where role requests are announced, {@code null} if reviewers are pinged in the ticket instead. */
@@ -190,6 +207,15 @@ public class TicketSettingsManager extends LiteBase {
 		/** Minutes a request may wait or sit idle with its reviewer, {@code 0} when off. */
 		public int getClaimTimeoutMinutes() {
 			return claimTimeout;
+		}
+
+		public boolean ratingsEnabled() {
+			return ratings;
+		}
+
+		/** Minutes a ticket may wait for its first staff reply, {@code 0} when off. */
+		public int getReplyReminderMinutes() {
+			return replyReminder;
 		}
 
 		public Duration getAutocloseTime() {

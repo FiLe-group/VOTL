@@ -18,6 +18,7 @@ import dev.fileeditor.votl.objects.logs.LogEvent;
 import dev.fileeditor.votl.objects.logs.MessageData;
 import dev.fileeditor.votl.utils.TicketUtil.TicketTranscript;
 import dev.fileeditor.votl.utils.database.managers.CaseManager.CaseData;
+import dev.fileeditor.votl.utils.database.managers.TicketManager.RatedTicket;
 import dev.fileeditor.votl.utils.file.lang.LocaleUtil;
 import dev.fileeditor.votl.utils.invite.InviteInfo;
 import dev.fileeditor.votl.utils.message.MessageUtil;
@@ -801,6 +802,18 @@ public class LogEmbedUtil {
 			)
 			.appendDescription(transcriptText(locale, transcript, false))
 			.setFooter("Channel ID: "+channel.getId())
+			.build();
+	}
+
+	@NotNull
+	public MessageEmbed ticketRatedEmbed(DiscordLocale locale, User author, RatedTicket ticket, @Nullable String tagName, int rating) {
+		return new LogEmbedBuilder(locale, rating >= 4 ? GREEN_LIGHT : rating == 3 ? AMBER_LIGHT : RED_LIGHT)
+			.setHeaderIcon("ticket.rated_title", author.getEffectiveAvatarUrl(), author.getName())
+			.setDescription("⭐".repeat(rating))
+			.setUser(author.getIdLong())
+			.addField("ticket.rated_staff", "<@%d>".formatted(ticket.staffId()))
+			.addField("ticket.rated_ticket", "%s #%d".formatted(tagName == null ? "-" : tagName, ticket.ticketId()))
+			.setId(author.getIdLong())
 			.build();
 	}
 

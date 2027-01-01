@@ -28,6 +28,7 @@ import dev.fileeditor.votl.utils.ZiplineUtil;
 import dev.fileeditor.votl.utils.database.DBUtil;
 import dev.fileeditor.votl.utils.database.managers.CaseManager.CaseData;
 
+import dev.fileeditor.votl.utils.database.managers.TicketManager;
 import dev.fileeditor.votl.utils.encoding.EncodingUtil;
 import dev.fileeditor.votl.utils.invite.InviteInfo;
 import net.dv8tion.jda.api.audit.AuditLogChange;
@@ -592,6 +593,12 @@ public class GuildLogger {
 				log.warn("Failed to send ticket close log: {}", ex.getMessage(), ex);
 			}
 		}
+
+		public void onRated(Guild guild, User author, TicketManager.RatedTicket ticket, @Nullable String tagName, int rating) {
+			final DiscordLocale locale = App.getInstance().getLocaleUtil().getGuildLocale(guild);
+			sendLog(guild, type, () -> logUtil.ticketRatedEmbed(locale, author, ticket, tagName, rating));
+		}
+
 	}
 
 	// Server actions
