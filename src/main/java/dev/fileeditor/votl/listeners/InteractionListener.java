@@ -1870,11 +1870,12 @@ public class InteractionListener extends ListenerAdapter {
 		if (bot.getBlacklist().isBlacklisted(event)) return;
 
 		// Opened straight from a context menu, there is no message to edit - the answer is a new ephemeral reply
-		if (event.getModalId().startsWith(StrikeUtil.MESSAGE_MODAL_ID+":")) {
+		if (event.getModalId().startsWith(StrikeUtil.MESSAGE_MODAL_ID+":") || event.getModalId().startsWith(StrikeUtil.GAME_MESSAGE_MODAL_ID+":")) {
 			String[] modalId = event.getModalId().split(":");
 			event.deferReply(true).queue();
 			try {
-				bot.getStrikeUtil().handleMessageModal(event, Long.parseLong(modalId[1]), Long.parseLong(modalId[2]));
+				bot.getStrikeUtil().handleMessageModal(event, Long.parseLong(modalId[1]), Long.parseLong(modalId[2]),
+					StrikeUtil.GAME_MESSAGE_MODAL_ID.equals(modalId[0]));
 			} catch (NumberFormatException ex) {
 				sendError(event, "errors.error");
 			}

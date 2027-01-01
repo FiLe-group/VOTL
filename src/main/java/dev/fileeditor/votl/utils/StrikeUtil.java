@@ -40,6 +40,7 @@ import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
 import net.dv8tion.jda.api.exceptions.ErrorResponseException;
+import net.dv8tion.jda.api.exceptions.InsufficientPermissionException;
 import net.dv8tion.jda.api.interactions.modals.ModalMapping;
 import net.dv8tion.jda.api.modals.Modal;
 import net.dv8tion.jda.api.utils.FileUpload;
@@ -52,6 +53,7 @@ import net.dv8tion.jda.api.entities.MessageEmbed.Field;
 import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.User;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
+import net.dv8tion.jda.api.entities.channel.middleman.GuildChannel;
 import net.dv8tion.jda.api.exceptions.ErrorHandler;
 import net.dv8tion.jda.api.interactions.DiscordLocale;
 import net.dv8tion.jda.api.requests.ErrorResponse;
@@ -357,16 +359,127 @@ public class StrikeUtil {
 		);
 	}
 
+	// ---- Shared by the commands and the message menus ----
+
+	/**
+	 * @return path of the error to show if the target can't be struck by the moderator, or null if it can.
+	 */
+	@Nullable
+	public String validateTarget(@NotNull Guild guild, @NotNull Member mod, @NotNull Member target) {
+		if (target.getUser().isBot() || target.equals(guild.getSelfMember()) || target.equals(mod))
+			return "errors.option.user_self";
+		if (!guild.getSelfMember().canInteract(target) || !mod.canInteract(target))
+			return "errors.option.member_interact";
+		return null;
+	}
+
+	/**
+	 * @return when the target may be game struck in the channel again, or null if no strike cooldown applies.
+	 */
+	@Nullable
+	public Instant getGameCooldownEnd(@NotNull Guild guild, long channelId, @NotNull Member target) {
+		Duration strikeCooldown = bot.getDBUtil().getGuildSettings(guild).getStrikeCooldown();
+		if (!strikeCooldown.isPositive()) return null;
+		Instant lastUpdate = bot.getDBUtil().games.getLastUpdate(channelId, target.getIdLong());
+		if (lastUpdate == null) return null;
+		Instant end = lastUpdate.plus(strikeCooldown);
+		return end.isAfter(Instant.now()) ? end : null;
+	}
+
+	/** Embed telling that the target was struck recently and when the next strike is possible. */
+	@NotNull
+	public MessageEmbed cooldownEmbed(@NotNull DiscordLocale locale, @NotNull Instant end) {
+		return bot.getEmbedUtil().getEmbed(Constants.COLOR_FAILURE)
+			.setDescription(lu.getLocalized(locale, PATH+".cooldown").formatted(TimeFormat.RELATIVE.format(end)))
+			.build();
+	}
+
+	public record StrikeResult(@NotNull CaseType type, @NotNull CaseData caseData, @Nullable Field action) {}
+
+	/**
+	 * Informs the target, saves the case and applies the strikes with their punishments.
+	 * Saving the case throws {@link SQLException}.
+	 */
+	@NotNull
+	public StrikeResult issueStrike(@NotNull Guild guild, @NotNull Member mod, @NotNull Member target, int amount,
+									@NotNull String reason, @NotNull DiscordLocale locale) throws Exception {
+		final CaseType type = CaseType.byType(20 + amount);
+		informTarget(guild, target, mod.getUser(), type, reason, locale);
+
+		final CaseData caseData = bot.getDBUtil().cases.add(
+			type, target.getIdLong(), target.getUser().getName(),
+			mod.getIdLong(), mod.getUser().getName(),
+			guild.getIdLong(), reason, null
+		);
+		return new StrikeResult(type, caseData, executeStrike(locale, guild, target, amount, caseData.getRowId()));
+	}
+
+	public record GameStrikeResult(@NotNull CaseData caseData, int strikeCount) {}
+
+	/**
+	 * Saves the game strike and its case, bans the target from the channel when the limit is reached,
+	 * and informs the target (DM and drama channel).
+	 */
+	@NotNull
+	public GameStrikeResult issueGameStrike(@NotNull Guild guild, @NotNull GuildChannel channel, @NotNull Member mod,
+											@NotNull Member target, @Nullable String reason, int maxStrikes) throws SQLException {
+		bot.getDBUtil().games.addStrike(guild.getIdLong(), channel.getIdLong(), target.getIdLong());
+		final CaseData caseData = bot.getDBUtil().cases.add(
+			CaseType.GAME_STRIKE, target.getIdLong(), target.getUser().getName(),
+			mod.getIdLong(), mod.getUser().getName(),
+			guild.getIdLong(), reason, null
+		);
+		final int strikeCount = bot.getDBUtil().games.countStrikes(channel.getIdLong(), target.getIdLong());
+
+		if (strikeCount >= maxStrikes) {
+			try {
+				channel.getPermissionContainer().upsertPermissionOverride(target).setDenied(GAME_DENY_PERMS).reason("Game ban").queue();
+			} catch (InsufficientPermissionException ignored) {}
+		}
+
+		final GuildSettingsManager.DramaLevel dramaLevel = bot.getDBUtil().getGuildSettings(guild).getDramaLevel();
+		target.getUser().openPrivateChannel().queue(pm -> {
+			final String text = bot.getModerationUtil().getGamestrikeDmText(CaseType.GAME_STRIKE, guild, reason, mod.getUser(), channel, strikeCount, maxStrikes);
+			if (text == null) return;
+			pm.sendMessage(text).setSuppressEmbeds(true)
+				.queue(null, new ErrorHandler().handle(ErrorResponse.CANNOT_SEND_TO_USER, _ -> {
+					if (dramaLevel.equals(GuildSettingsManager.DramaLevel.ONLY_BAD_DM)) {
+						sendGameDrama(guild, target, reason, channel, true);
+					}
+				}));
+		});
+		if (dramaLevel.equals(GuildSettingsManager.DramaLevel.ALL)) {
+			sendGameDrama(guild, target, reason, channel, false);
+		}
+		return new GameStrikeResult(caseData, strikeCount);
+	}
+
+	private void sendGameDrama(Guild guild, Member target, String reason, GuildChannel channel, boolean ping) {
+		TextChannel dramaChannel = Optional.ofNullable(bot.getDBUtil().getGuildSettings(guild).getDramaChannelId())
+			.map(guild.getJDA()::getTextChannelById)
+			.orElse(null);
+		if (dramaChannel == null) return;
+		final MessageEmbed dramaEmbed = bot.getModerationUtil().getDramaEmbed(CaseType.GAME_STRIKE, guild, target, reason, null, channel);
+		if (dramaEmbed == null) return;
+		if (ping)
+			dramaChannel.sendMessage("||%s||".formatted(target.getAsMention())).addEmbeds(dramaEmbed).queue();
+		else
+			dramaChannel.sendMessageEmbeds(dramaEmbed).queue();
+	}
+
 	// ---- Striking a message ----
 
 	private static final String MSG_PATH = "menus.strike_message";
 	public static final String MESSAGE_MODAL_ID = "strike_msg";
+	/** Same form without the amount, the strike is a game strike in the channel of the message. */
+	public static final String GAME_MESSAGE_MODAL_ID = "gstrike_msg";
 	private static final int CHANNEL_MAX_CHARS = 40;
 	/** The case reason also holds the channel, see {@link #buildReason}. */
 	public static final int REASON_MAX_CHARS = Limits.REASON_CHARS - CHANNEL_MAX_CHARS - " | #".length();
 	private static final int FILE_MAX_BYTES = 8 * 1024 * 1024;
 	private static final int FILES_MAX_BYTES = 20 * 1024 * 1024;
 	private static final int FILES_MAX = 10;
+	private static final long GAME_DENY_PERMS = Permission.getRaw(Permission.MESSAGE_SEND, Permission.MESSAGE_SEND_IN_THREADS, Permission.MESSAGE_ADD_REACTION, Permission.CREATE_PUBLIC_THREADS);
 
 	// The modal answer carries ids only, the message itself is kept for when the moderator submits
 	private final Cache<Long, Message> messageCache = Caffeine.newBuilder()
@@ -394,14 +507,29 @@ public class StrikeUtil {
 		return Modal.create("%s:%s:%s".formatted(MESSAGE_MODAL_ID, target.getChannelId(), target.getId()),
 				lu.getLocalized(locale, MSG_PATH+".modal_title"))
 			.addComponents(
-				Label.of(lu.getLocalized(locale, MSG_PATH+".reason"),
-					TextInput.create("reason", TextInputStyle.PARAGRAPH)
-						.setRequired(true)
-						.setMaxLength(REASON_MAX_CHARS)
-						.build()),
+				reasonField(locale, REASON_MAX_CHARS),
 				Label.of(lu.getLocalized(locale, MSG_PATH+".amount"), amountSelect)
 			)
 			.build();
+	}
+
+	/**
+	 * Form asking for the reason of a game strike, which has no amount.
+	 */
+	@NotNull
+	public Modal buildGameMessageModal(@NotNull DiscordLocale locale, @NotNull Message target) {
+		return Modal.create("%s:%s:%s".formatted(GAME_MESSAGE_MODAL_ID, target.getChannelId(), target.getId()),
+				lu.getLocalized(locale, MSG_PATH+".game_modal_title"))
+			.addComponents(reasonField(locale, Limits.REASON_CHARS))
+			.build();
+	}
+
+	private Label reasonField(DiscordLocale locale, int maxLength) {
+		return Label.of(lu.getLocalized(locale, MSG_PATH+".reason"),
+			TextInput.create("reason", TextInputStyle.PARAGRAPH)
+				.setRequired(true)
+				.setMaxLength(maxLength)
+				.build());
 	}
 
 	/**
@@ -410,13 +538,14 @@ public class StrikeUtil {
 	 * Order matters: the message is read and its attachments downloaded first, because the files are gone from
 	 * Discord once the message is deleted; the message is deleted before the strike is issued, so a failed delete
 	 * doesn't leave a strike for a message that is still there.
+	 * @param game whether it is a game strike in the channel of the message; the amount is then 0 down the flow.
 	 */
-	public void handleMessageModal(@NotNull ModalInteractionEvent event, long channelId, long messageId) {
+	public void handleMessageModal(@NotNull ModalInteractionEvent event, long channelId, long messageId, boolean game) {
 		final Guild guild = event.getGuild();
 		final Member mod = event.getMember();
 		if (guild == null || mod == null) return;
 
-		if (!bot.getCheckUtil().hasAccess(mod, AccessPermission.CMD_STRIKE)) {
+		if (!bot.getCheckUtil().hasAccess(mod, game ? AccessPermission.CMD_GAME_STRIKE : AccessPermission.CMD_STRIKE)) {
 			fail(event, "errors.interaction.no_access", null);
 			return;
 		}
@@ -428,17 +557,21 @@ public class StrikeUtil {
 			fail(event, MSG_PATH+".no_reason", null);
 			return;
 		}
-		ModalMapping amountValue = event.getValue("amount");
-		if (amountValue == null || amountValue.getAsStringList().isEmpty()) {
-			fail(event, "errors.error", null);
-			return;
-		}
 		final int amount;
-		try {
-			amount = Math.clamp(Integer.parseInt(amountValue.getAsStringList().getFirst()), 1, 3);
-		} catch (NumberFormatException ex) {
-			fail(event, "errors.error", null);
-			return;
+		if (game) {
+			amount = 0;
+		} else {
+			ModalMapping amountValue = event.getValue("amount");
+			if (amountValue == null || amountValue.getAsStringList().isEmpty()) {
+				fail(event, "errors.error", null);
+				return;
+			}
+			try {
+				amount = Math.clamp(Integer.parseInt(amountValue.getAsStringList().getFirst()), 1, 3);
+			} catch (NumberFormatException ex) {
+				fail(event, "errors.error", null);
+				return;
+			}
 		}
 
 		GuildMessageChannel channel = guild.getChannelById(GuildMessageChannel.class, channelId);
@@ -448,6 +581,11 @@ public class StrikeUtil {
 		}
 		if (!guild.getSelfMember().hasPermission(channel, Permission.VIEW_CHANNEL, Permission.MESSAGE_MANAGE)) {
 			fail(event, MSG_PATH+".no_delete", null);
+			return;
+		}
+
+		if (game && bot.getDBUtil().games.getMaxStrikes(channelId) == null) {
+			fail(event, MSG_PATH+".not_game_channel", null);
 			return;
 		}
 
@@ -470,16 +608,14 @@ public class StrikeUtil {
 			return;
 		}
 		guild.retrieveMemberById(message.getAuthor().getIdLong()).queue(target -> {
-			if (!guild.getSelfMember().canInteract(target) || !mod.canInteract(target)) {
-				fail(event, "errors.option.member_interact", null);
+			final String error = validateTarget(guild, mod, target);
+			if (error != null) {
+				fail(event, error, null);
 				return;
 			}
-			Instant cooldown = getCooldownEnd(guild, target);
+			Instant cooldown = amount == 0 ? getGameCooldownEnd(guild, channel.getIdLong(), target) : getCooldownEnd(guild, target);
 			if (cooldown != null) {
-				event.getHook().editOriginalEmbeds(bot.getEmbedUtil().getEmbed(Constants.COLOR_FAILURE)
-					.setDescription(lu.getText(event, PATH+".cooldown").formatted(TimeFormat.RELATIVE.format(cooldown)))
-					.build()
-				).queue();
+				event.getHook().editOriginalEmbeds(cooldownEmbed(lu.getLocale(event), cooldown)).queue();
 				return;
 			}
 			collectEvidence(event, guild, mod, target, channel, message, amount, reason);
@@ -532,32 +668,55 @@ public class StrikeUtil {
 		});
 	}
 
-	private void issueMessageStrike(ModalInteractionEvent event, Guild guild, Member mod, Member target, GuildMessageChannel channel,
-									Message message, int amount, String enteredReason, List<FileUpload> files, List<String> skipped) {
-		final DiscordLocale locale = lu.getLocale(event);
-		final String reason = buildReason(enteredReason, channel.getName());
-		final CaseType type = CaseType.byType(20 + amount);
+	private void issueGameMessageStrike(ModalInteractionEvent event, Guild guild, Member mod, Member target, GuildMessageChannel channel,
+										Message message, String reason, List<FileUpload> files, List<String> skipped) {
+		final Integer maxStrikes = bot.getDBUtil().games.getMaxStrikes(channel.getIdLong());
+		if (maxStrikes == null) {
+			fail(event, MSG_PATH+".not_game_channel", null);
+			return;
+		}
 
-		informTarget(guild, target, mod.getUser(), type, reason, locale);
-
-		final CaseData caseData;
+		final GameStrikeResult result;
 		try {
-			caseData = bot.getDBUtil().cases.add(
-				type, target.getIdLong(), target.getUser().getName(),
-				mod.getIdLong(), mod.getUser().getName(),
-				guild.getIdLong(), reason, null
-			);
+			result = issueGameStrike(guild, channel, mod, target, reason, maxStrikes);
 		} catch (SQLException ex) {
 			fail(event, "errors.database", ex.getMessage());
 			return;
 		}
-		final Field action;
+		final CaseData caseData = result.caseData();
+
+		bot.getGuildLogger().mod.onNewCase(guild, target.getUser(), caseData, result.strikeCount()+"/"+maxStrikes).thenAccept(logUrl -> {
+			bot.getDBUtil().cases.setLogUrl(caseData.getRowId(), logUrl);
+			bot.getGuildLogger().mod.onStrikeMessage(guild, caseData, message, files, skipped);
+
+			event.getHook().editOriginalEmbeds(bot.getEmbedUtil().getEmbed(Constants.COLOR_SUCCESS)
+				.setDescription(lu.getText(event, "bot.games.gamestrike.done").formatted(target.getAsMention(), channel.getAsMention()))
+				.setFooter("#"+caseData.getLocalId())
+				.build()).queue();
+		});
+	}
+
+	private void issueMessageStrike(ModalInteractionEvent event, Guild guild, Member mod, Member target, GuildMessageChannel channel,
+									Message message, int amount, String enteredReason, List<FileUpload> files, List<String> skipped) {
+		final DiscordLocale locale = lu.getLocale(event);
+		if (amount == 0) {
+			issueGameMessageStrike(event, guild, mod, target, channel, message, enteredReason, files, skipped);
+			return;
+		}
+		final String reason = buildReason(enteredReason, channel.getName());
+		final StrikeResult result;
 		try {
-			action = executeStrike(locale, guild, target, amount, caseData.getRowId());
+			result = issueStrike(guild, mod, target, amount, reason, locale);
+		} catch (SQLException ex) {
+			fail(event, "errors.database", ex.getMessage());
+			return;
 		} catch (Exception e) {
 			fail(event, "errors.error", e.getMessage());
 			return;
 		}
+		final CaseData caseData = result.caseData();
+		final CaseType type = result.type();
+		final Field action = result.action();
 
 		bot.getGuildLogger().mod.onNewCase(guild, target.getUser(), caseData).thenAccept(logUrl -> {
 			bot.getDBUtil().cases.setLogUrl(caseData.getRowId(), logUrl);

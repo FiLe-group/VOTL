@@ -10,9 +10,9 @@ import dev.fileeditor.votl.objects.CaseType;
 import dev.fileeditor.votl.objects.AccessPermission;
 import dev.fileeditor.votl.objects.CmdModule;
 import dev.fileeditor.votl.objects.constants.CmdCategory;
-import dev.fileeditor.votl.objects.constants.Constants;
 import dev.fileeditor.votl.objects.constants.Limits;
 import dev.fileeditor.votl.utils.CaseProofUtil;
+import dev.fileeditor.votl.utils.StrikeUtil;
 import dev.fileeditor.votl.utils.database.managers.CaseManager.CaseData;
 import dev.fileeditor.votl.utils.exception.AttachmentParseException;
 
@@ -23,7 +23,6 @@ import net.dv8tion.jda.api.entities.MessageEmbed.Field;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.Command.Choice;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
-import net.dv8tion.jda.api.utils.TimeFormat;
 
 public class StrikeCmd extends SlashCommand {
 
@@ -62,25 +61,16 @@ public class StrikeCmd extends SlashCommand {
 		}
 		Member mod = event.getMember();
 		assert mod != null;
-		if (target.getUser().isBot()
-			|| target.equals(guild.getSelfMember())
-			|| target.equals(mod)) {
-			editError(event, "errors.option.user_self");
-			return;
-		}
-		if (!guild.getSelfMember().canInteract(target)
-			|| !mod.canInteract(target)) {
-			editError(event, "errors.option.member_interact");
+		final String error = bot.getStrikeUtil().validateTarget(guild, mod, target);
+		if (error != null) {
+			editError(event, error);
 			return;
 		}
 
 		// Check if target has strike cooldown
-		Instant cooldown = bot.getStrikeUtil().getCooldownEnd(guild, target);
+		final Instant cooldown = bot.getStrikeUtil().getCooldownEnd(guild, target);
 		if (cooldown != null) {
-			editEmbed(event, bot.getEmbedUtil().getEmbed(Constants.COLOR_FAILURE)
-				.setDescription(lu.getGuildText(event, path+".cooldown", TimeFormat.RELATIVE.format(cooldown)))
-				.build()
-			);
+			editEmbed(event, bot.getStrikeUtil().cooldownEmbed(lu.getLocale(event), cooldown));
 			return;
 		}
 
@@ -95,31 +85,20 @@ public class StrikeCmd extends SlashCommand {
 
 		String reason = bot.getModerationUtil().parseReasonMentions(event);
 		Integer strikeAmount = event.optInteger("severity", 1);
-		CaseType type = CaseType.byType(20 + strikeAmount);
-
-		// inform
-		bot.getStrikeUtil().informTarget(guild, target, mod.getUser(), type, reason, lu.getLocale(event));
-
-		// add info to db
-		CaseData caseData;
+		final StrikeUtil.StrikeResult result;
 		try {
-			caseData = bot.getDBUtil().cases.add(
-				type, target.getIdLong(), target.getUser().getName(),
-				mod.getIdLong(), mod.getUser().getName(),
-				guild.getIdLong(), reason, null
-			);
+			result = bot.getStrikeUtil().issueStrike(guild, mod, target, strikeAmount, reason, lu.getLocale(event));
 		} catch (SQLException ex) {
 			editErrorDatabase(event, ex, "Failed to create new case.");
 			return;
-		}
-		// add strikes
-		final Field action;
-		try {
-			action = bot.getStrikeUtil().executeStrike(lu.getLocale(event), guild, target, strikeAmount, caseData.getRowId());
 		} catch (Exception e) {
 			editErrorOther(event, e.getMessage());
 			return;
 		}
+		final CaseData caseData = result.caseData();
+		final CaseType type = result.type();
+		final Field action = result.action();
+
 		// log
 		bot.getGuildLogger().mod.onNewCase(guild, target.getUser(), caseData, proofData).thenAccept(logUrl -> {
 			// Add log url to db

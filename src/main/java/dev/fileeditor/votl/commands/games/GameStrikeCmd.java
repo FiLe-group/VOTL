@@ -1,39 +1,27 @@
 package dev.fileeditor.votl.commands.games;
 
 import java.sql.SQLException;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 
 import dev.fileeditor.votl.base.command.SlashCommand;
 import dev.fileeditor.votl.base.command.SlashCommandEvent;
-import dev.fileeditor.votl.objects.CaseType;
 import dev.fileeditor.votl.objects.AccessPermission;
 import dev.fileeditor.votl.objects.CmdModule;
 import dev.fileeditor.votl.objects.constants.CmdCategory;
 import dev.fileeditor.votl.objects.constants.Constants;
 import dev.fileeditor.votl.objects.constants.Limits;
 import dev.fileeditor.votl.utils.CaseProofUtil;
+import dev.fileeditor.votl.utils.StrikeUtil;
 import dev.fileeditor.votl.utils.database.managers.CaseManager;
-import dev.fileeditor.votl.utils.database.managers.GuildSettingsManager;
 import dev.fileeditor.votl.utils.exception.AttachmentParseException;
-import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.entities.Member;
-import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.channel.ChannelType;
-import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.GuildChannel;
-import net.dv8tion.jda.api.exceptions.ErrorHandler;
-import net.dv8tion.jda.api.exceptions.InsufficientPermissionException;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
-import net.dv8tion.jda.api.requests.ErrorResponse;
-import net.dv8tion.jda.api.utils.TimeFormat;
 
 public class GameStrikeCmd extends SlashCommand {
-
-	private final long denyPerms = Permission.getRaw(Permission.MESSAGE_SEND, Permission.MESSAGE_SEND_IN_THREADS, Permission.MESSAGE_ADD_REACTION, Permission.CREATE_PUBLIC_THREADS);
 
 	public GameStrikeCmd() {
 		this.name = "gamestrike";
@@ -58,7 +46,7 @@ public class GameStrikeCmd extends SlashCommand {
 	@Override
 	protected void execute(SlashCommandEvent event) {
 		var guild = event.getGuild();
-		assert guild != null;
+		assert guild != null && event.getMember() != null;
 		GuildChannel channel = event.optGuildChannel("channel");
 		assert channel != null;
 
@@ -75,30 +63,17 @@ public class GameStrikeCmd extends SlashCommand {
 			editError(event, "errors.option.member");
 			return;
 		}
-		if (target.getUser().isBot()
-			|| target.equals(guild.getSelfMember())
-			|| target.equals(event.getMember())) {
-			editError(event, "errors.option.user_self");
-			return;
-		}
-		if (!guild.getSelfMember().canInteract(target)
-			|| !event.getMember().canInteract(target)) {
-			editError(event, "errors.option.member_interact");
+		final String error = bot.getStrikeUtil().validateTarget(guild, event.getMember(), target);
+		if (error != null) {
+			editError(event, error);
 			return;
 		}
 
 		// Check strike cooldown
-		Duration strikeCooldown = bot.getDBUtil().getGuildSettings(guild).getStrikeCooldown();
-		if (strikeCooldown.isPositive()) {
-			Instant lastUpdate = bot.getDBUtil().games.getLastUpdate(channelId, target.getIdLong());
-			if (lastUpdate != null && lastUpdate.plus(strikeCooldown).isAfter(Instant.now())) {
-				// Cooldown between strikes
-				editEmbed(event, bot.getEmbedUtil().getEmbed(Constants.COLOR_FAILURE)
-					.setDescription(lu.getGuildText(event, path+".cooldown", TimeFormat.RELATIVE.format(lastUpdate.plus(strikeCooldown))))
-					.build()
-				);
-				return;
-			}
+		final Instant cooldown = bot.getStrikeUtil().getGameCooldownEnd(guild, channelId, target);
+		if (cooldown != null) {
+			editEmbed(event, bot.getStrikeUtil().cooldownEmbed(lu.getLocale(event), cooldown));
+			return;
 		}
 
 		// Get proof
@@ -111,66 +86,17 @@ public class GameStrikeCmd extends SlashCommand {
 		}
 
 		String reason = bot.getModerationUtil().parseReasonMentions(event);
-		// Add to DB
-		long guildId = guild.getIdLong();
-
-		final CaseManager.CaseData strikeData;
+		final StrikeUtil.GameStrikeResult result;
 		try {
-			bot.getDBUtil().games.addStrike(guildId, channelId, target.getIdLong());
-			strikeData = bot.getDBUtil().cases.add(
-				CaseType.GAME_STRIKE, target.getIdLong(), target.getUser().getName(),
-				event.getUser().getIdLong(), event.getUser().getName(),
-				guildId, reason, null
-			);
+			result = bot.getStrikeUtil().issueGameStrike(guild, channel, event.getMember(), target, reason, maxStrikes);
 		} catch (SQLException e) {
 			editErrorDatabase(event, e, "game add strike");
 			return;
 		}
+		final CaseManager.CaseData strikeData = result.caseData();
 
 		// Log
-		final int strikeCount = bot.getDBUtil().games.countStrikes(channelId, target.getIdLong());
-		bot.getGuildLogger().mod.onNewCase(guild, target.getUser(), strikeData, proofData, strikeCount+"/"+maxStrikes);
-
-		// Check if reached limit
-		if (strikeCount >= maxStrikes) {
-			try {
-				channel.getPermissionContainer().upsertPermissionOverride(target).setDenied(denyPerms).reason("Game ban").queue();
-			} catch (InsufficientPermissionException ignored) {}
-		}
-
-		// Inform user and send to drama
-		final GuildSettingsManager.DramaLevel dramaLevel = bot.getDBUtil().getGuildSettings(guild).getDramaLevel();
-		target.getUser().openPrivateChannel().queue(pm -> {
-			final String text = bot.getModerationUtil().getGamestrikeDmText(CaseType.GAME_STRIKE, guild, reason, event.getUser(), channel, strikeCount, maxStrikes);
-			if (text == null) return;
-
-			pm.sendMessage(text).setSuppressEmbeds(true)
-				.queue(null, new ErrorHandler().handle(ErrorResponse.CANNOT_SEND_TO_USER, _ -> {
-					if (dramaLevel.equals(GuildSettingsManager.DramaLevel.ONLY_BAD_DM)) {
-						TextChannel dramaChannel = Optional.ofNullable(bot.getDBUtil().getGuildSettings(guild).getDramaChannelId())
-							.map(event.getJDA()::getTextChannelById)
-							.orElse(null);
-						if (dramaChannel != null) {
-							final MessageEmbed dramaEmbed = bot.getModerationUtil().getDramaEmbed(CaseType.GAME_STRIKE, guild, target, reason, null, channel);
-							if (dramaEmbed == null) return;
-							dramaChannel.sendMessage("||%s||".formatted(target.getAsMention()))
-								.addEmbeds(dramaEmbed)
-								.queue();
-						}
-					}
-				}));
-		});
-		if (dramaLevel.equals(GuildSettingsManager.DramaLevel.ALL)) {
-			TextChannel dramaChannel = Optional.ofNullable(bot.getDBUtil().getGuildSettings(guild).getDramaChannelId())
-				.map(event.getJDA()::getTextChannelById)
-				.orElse(null);
-			if (dramaChannel != null) {
-				final MessageEmbed dramaEmbed = bot.getModerationUtil().getDramaEmbed(CaseType.GAME_STRIKE, guild, target, reason, null, channel);
-				if (dramaEmbed != null) {
-					dramaChannel.sendMessageEmbeds(dramaEmbed).queue();
-				}
-			}
-		}
+		bot.getGuildLogger().mod.onNewCase(guild, target.getUser(), strikeData, proofData, result.strikeCount()+"/"+maxStrikes);
 
 		// Reply
 		editEmbed(event, bot.getEmbedUtil().getEmbed(Constants.COLOR_SUCCESS)

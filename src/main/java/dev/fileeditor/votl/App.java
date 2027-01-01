@@ -13,6 +13,7 @@ import dev.fileeditor.votl.blacklist.Blacklist;
 import dev.fileeditor.votl.contracts.scheduler.Job;
 import dev.fileeditor.votl.listeners.*;
 import dev.fileeditor.votl.menus.ActiveModlogsMenu;
+import dev.fileeditor.votl.menus.GameStrikeMessageMenu;
 import dev.fileeditor.votl.menus.ModlogsMenu;
 import dev.fileeditor.votl.menus.ReportMenu;
 import dev.fileeditor.votl.menus.StrikeMessageMenu;
@@ -169,7 +170,8 @@ public class App {
 				new ReportMenu(),
 				new ModlogsMenu(),
 				new ActiveModlogsMenu(),
-				new StrikeMessageMenu()
+				new StrikeMessageMenu(),
+				new GameStrikeMessageMenu()
 			)
 			.setListener(commandListener)
 			.setBlacklist(blacklist)

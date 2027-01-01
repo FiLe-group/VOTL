@@ -3684,9 +3684,14 @@
 		}
 	},
 	"menus": {
+		"game_strike_message": {
+			"name": "Game strike message"
+		},
 		"strike_message": {
 			"name": "Strike message",
 			"modal_title": "Strike for message",
+			"game_modal_title": "Game strike for message",
+			"not_game_channel": "This channel is not a game channel.",
 			"reason": "Reason",
 			"amount": "Strike amount",
 			"no_reason": "Enter a reason for the strike.",
