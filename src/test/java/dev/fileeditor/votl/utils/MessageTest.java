@@ -61,4 +61,15 @@ public class MessageTest extends BaseTest {
 	void testLimitString() {
 		assertEquals("12345...", MessageUtil.limitString("1234567890", 8));
 	}
+
+	@Test
+	void testLimitBytes() {
+		assertEquals("12345678", MessageUtil.limitBytes("12345678", 8));
+		assertEquals("12345...", MessageUtil.limitBytes("1234567890", 8));
+		// Two bytes per letter, the third one doesn't fit whole
+		assertEquals("Оши...", MessageUtil.limitBytes("Ошибка", 10));
+		assertEquals("Ош...", MessageUtil.limitBytes("Ошибка", 8));
+		// Four bytes, kept or dropped as a whole
+		assertEquals("a...", MessageUtil.limitBytes("a😀😀", 7));
+	}
 }

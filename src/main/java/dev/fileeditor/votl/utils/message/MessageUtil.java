@@ -1,6 +1,10 @@
 package dev.fileeditor.votl.utils.message;
 
 import java.awt.Color;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -126,6 +130,17 @@ public class MessageUtil {
 		if (text.length() > limit)
 			return text.substring(0, limit-3) + "...";
 		return text;
+	}
+
+	/** Same as {@link #limitString}, but the limit is the size in UTF-8. Never cuts a character in half. */
+	public static String limitBytes(String text, int limit) {
+		if (text == null) return "";
+		if (text.getBytes(StandardCharsets.UTF_8).length <= limit) return text;
+		ByteBuffer buffer = ByteBuffer.allocate(limit-3);
+		StandardCharsets.UTF_8.newEncoder()
+			.onMalformedInput(CodingErrorAction.REPLACE)
+			.encode(CharBuffer.wrap(text), buffer, true);
+		return new String(buffer.array(), 0, buffer.position(), StandardCharsets.UTF_8) + "...";
 	}
 
 	public static String formatKey(String text) {

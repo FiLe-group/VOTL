@@ -41,7 +41,9 @@ The bot requires `data/config.json` to start:
   "bot-token": "...",
   "owner-id": "...",
   "dev-servers": ["guild-id"],
-  "webhook": "optional-error-log-webhook-url"
+  "webhook": "optional-error-log-webhook-url",
+  "ntfy-panic": "optional-ntfy-topic-url-for-errors",
+  "ntfy-console": "optional-ntfy-topic-url-for-status-messages"
 }
 ```
 

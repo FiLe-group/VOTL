@@ -398,7 +398,9 @@ public class App {
 
 	private void createWebhookAppender() {
 		String url = getFileManager().getNullableString("config", "webhook");
-		if (url == null) return;
+		String ntfyPanic = getFileManager().getNullableString("config", "ntfy-panic");
+		String ntfyConsole = getFileManager().getNullableString("config", "ntfy-console");
+		if (url == null && ntfyPanic == null && ntfyConsole == null) return;
 		
 		LoggerContext lc = (LoggerContext) LoggerFactory.getILoggerFactory();
 		PatternLayoutEncoder ple = new PatternLayoutEncoder();
@@ -407,6 +409,8 @@ public class App {
 		ple.start();
 		webhookAppender = new WebhookAppender();
 		webhookAppender.setUrl(url);
+		webhookAppender.setNtfyPanicUrl(ntfyPanic);
+		webhookAppender.setNtfyConsoleUrl(ntfyConsole);
 		webhookAppender.setEncoder(ple);
 		webhookAppender.setContext(lc);
 		webhookAppender.start();

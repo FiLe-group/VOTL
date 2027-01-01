@@ -47,6 +47,8 @@ Inside folder `data` file `config.json` must be configured with data as stated b
         "dev server's IDs"
     ],
     "webhook": "link to webhook, if you want to receive ERROR level logs",
+    "ntfy-panic": "optional, ntfy topic URL (e.g. https://ntfy.sh/topic) for ERROR level logs (urgent priority)",
+    "ntfy-console": "optional, ntfy topic URL for status messages (reconnects, recoveries)",
     "zipline-url": "optional, Zipline instance URL (e.g. https://zipline.example.com)",
     "zipline-token": "optional, Zipline API token",
     "zipline-transcript-expiry": "optional, how long ticket transcripts stay on Zipline (default 90d)"
