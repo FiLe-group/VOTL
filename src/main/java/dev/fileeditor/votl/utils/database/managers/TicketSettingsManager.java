@@ -15,6 +15,7 @@ import dev.fileeditor.votl.objects.constants.Constants;
 import dev.fileeditor.votl.utils.database.ConnectionUtil;
 import dev.fileeditor.votl.utils.database.LiteBase;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 public class TicketSettingsManager extends LiteBase {
 	
@@ -23,7 +24,7 @@ public class TicketSettingsManager extends LiteBase {
 		"rowName1", "rowName2", "rowName3",
 		"otherRole", "roleSupport", "deletePing",
 		"allowClose", "transcripts", "delayRolePing",
-		"zipline"
+		"zipline", "triageChannel", "claimTimeout"
 	);
 
 	// Cache
@@ -109,12 +110,25 @@ public class TicketSettingsManager extends LiteBase {
 	}
 
 
+	/** @param channelId channel where role requests are announced to reviewers, {@code null} to ping them in the ticket */
+	public void setTriageChannel(long guildId, @Nullable Long channelId) throws SQLException {
+		invalidateCache(guildId);
+		execute("INSERT INTO %s(guildId, triageChannel) VALUES (%d, %s) ON CONFLICT(guildId) DO UPDATE SET triageChannel=%<s".formatted(table, guildId, channelId == null ? "NULL" : channelId));
+	}
+
+	/** @param minutes how long a request may wait or sit idle with its reviewer before reviewers are reminded, {@code 0} - off */
+	public void setClaimTimeout(long guildId, int minutes) throws SQLException {
+		invalidateCache(guildId);
+		execute("INSERT INTO %s(guildId, claimTimeout) VALUES (%d, %d) ON CONFLICT(guildId) DO UPDATE SET claimTimeout=%<d".formatted(table, guildId, minutes));
+	}
+
 	private void invalidateCache(long guildId) {
 		cache.invalidate(guildId);
 	}
 
 	public static class TicketSettings {
-		private final int autocloseTime, timeToReply;
+		private final int autocloseTime, timeToReply, claimTimeout;
+		private final Long triageChannelId;
 		private final boolean autocloseLeft, otherRoles, deletePings, delayRolePing, zipline;
 		private final List<String> rowText;
 		private final List<Long> roleSupportIds;
@@ -133,6 +147,8 @@ public class TicketSettingsManager extends LiteBase {
 			this.transcriptsMode = TranscriptsMode.EXCEPT_ROLES;
 			this.delayRolePing = false;
 			this.zipline = false;
+			this.triageChannelId = null;
+			this.claimTimeout = 0;
 		}
 
 		public TicketSettings(Map<String, Object> data) {
@@ -161,6 +177,19 @@ public class TicketSettingsManager extends LiteBase {
 			this.transcriptsMode = TranscriptsMode.valueOf(getOrDefault(data.get("transcripts"), TranscriptsMode.EXCEPT_ROLES.value));
 			this.delayRolePing = getOrDefault(data.get("delayRolePing"), 0) == 1;
 			this.zipline = getOrDefault(data.get("zipline"), 0) == 1;
+			this.triageChannelId = data.get("triageChannel") == null ? null : getOrDefault(data.get("triageChannel"), 0L);
+			this.claimTimeout = getOrDefault(data.get("claimTimeout"), 0);
+		}
+
+		/** Channel where role requests are announced, {@code null} if reviewers are pinged in the ticket instead. */
+		@Nullable
+		public Long getTriageChannelId() {
+			return triageChannelId;
+		}
+
+		/** Minutes a request may wait or sit idle with its reviewer, {@code 0} when off. */
+		public int getClaimTimeoutMinutes() {
+			return claimTimeout;
 		}
 
 		public Duration getAutocloseTime() {

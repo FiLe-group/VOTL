@@ -31,6 +31,7 @@ import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Mentions;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.Role;
+import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.entities.channel.ChannelType;
 import net.dv8tion.jda.api.entities.channel.concrete.Category;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
@@ -679,6 +680,10 @@ public class TicketCmd extends SlashCommand {
 					.addChoice("All, except role requests (default)", TicketSettingsManager.TranscriptsMode.EXCEPT_ROLES.getValue())
 					.addChoice("None", TicketSettingsManager.TranscriptsMode.NONE.getValue()),
 				new OptionData(OptionType.BOOLEAN, "delay_role_ping", lu.getText(path+".delay_role_ping.help")),
+				new OptionData(OptionType.CHANNEL, "triage_channel", lu.getText(path+".triage_channel.help"))
+					.setChannelTypes(ChannelType.TEXT),
+				new OptionData(OptionType.INTEGER, "claim_timeout", lu.getText(path+".claim_timeout.help"))
+					.setRequiredRange(0, 1440),
 				new OptionData(OptionType.BOOLEAN, "cloud_transcripts", lu.getText(path+".cloud_transcripts.help"))
 			);
 		}
@@ -710,6 +715,11 @@ public class TicketCmd extends SlashCommand {
 					MessageUtil.capitalize(settings.getTranscriptsMode().name()).replace("_", " "),
 					settings.delayRolePingEnabled()?Constants.SUCCESS:Constants.FAILURE,
 					settings.ziplineEnabled()?Constants.SUCCESS:Constants.FAILURE
+				));
+
+				response.append(lu.getGuildText(event, path+".view_triage",
+					settings.getTriageChannelId() == null ? "-" : "<#%s>".formatted(settings.getTriageChannelId()),
+					settings.getClaimTimeoutMinutes() == 0 ? lu.getLocalized(event.getUserLocale(), "misc.disabled") : settings.getClaimTimeoutMinutes() + " min"
 				));
 
 				editEmbed(event, bot.getEmbedUtil().getEmbed()
@@ -803,6 +813,34 @@ public class TicketCmd extends SlashCommand {
 						return;
 					}
 					response.append(lu.getGuildText(event, path+".changed_delay_ping", delayRolePing?Constants.SUCCESS:Constants.FAILURE));
+				}
+				if (event.hasOption("triage_channel")) {
+					final TextChannel triage = event.optChannel("triage_channel") instanceof TextChannel textChannel ? textChannel : null;
+					if (triage == null) {
+						editError(event, path+".triage_invalid");
+						return;
+					}
+					if (!triage.canTalk() || !event.getGuild().getSelfMember().hasPermission(triage, Permission.MESSAGE_EMBED_LINKS)) {
+						editError(event, path+".triage_no_access", triage.getAsMention());
+						return;
+					}
+					try {
+						bot.getDBUtil().ticketSettings.setTriageChannel(event.getGuild().getIdLong(), triage.getIdLong());
+					} catch (SQLException ex) {
+						editErrorDatabase(event, ex, "ticket settings set triage channel");
+						return;
+					}
+					response.append(lu.getGuildText(event, path+".changed_triage", triage.getAsMention()));
+				}
+				if (event.hasOption("claim_timeout")) {
+					final int minutes = event.optInteger("claim_timeout");
+					try {
+						bot.getDBUtil().ticketSettings.setClaimTimeout(event.getGuild().getIdLong(), minutes);
+					} catch (SQLException ex) {
+						editErrorDatabase(event, ex, "ticket settings set claim timeout");
+						return;
+					}
+					response.append(lu.getGuildText(event, path+".changed_claim_timeout", minutes == 0 ? lu.getLocalized(event.getUserLocale(), "misc.disabled") : minutes + " min"));
 				}
 				if (event.hasOption("cloud_transcripts")) {
 					final boolean zipline = event.optBoolean("cloud_transcripts");

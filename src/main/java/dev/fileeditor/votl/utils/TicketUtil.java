@@ -3,26 +3,35 @@ package dev.fileeditor.votl.utils;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import dev.fileeditor.votl.App;
 import dev.fileeditor.votl.objects.constants.Constants;
 import dev.fileeditor.votl.utils.database.DBUtil;
+import dev.fileeditor.votl.utils.database.managers.TicketManager;
+import dev.fileeditor.votl.utils.message.MessageUtil;
 import dev.fileeditor.votl.utils.database.managers.TicketSettingsManager;
 import dev.fileeditor.votl.utils.database.managers.TicketTagManager;
 import dev.fileeditor.votl.utils.transcripts.DiscordHtmlTranscripts;
 
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.User;
+import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
+import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel;
 import net.dv8tion.jda.api.entities.emoji.Emoji;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.exceptions.ErrorHandler;
+import net.dv8tion.jda.api.interactions.DiscordLocale;
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.requests.ErrorResponse;
@@ -124,6 +133,8 @@ public class TicketUtil {
 					try	{
 						db.tickets.closeTicket(now, channel.getIdLong(), finalReason);
 					} catch (SQLException ignored) {}
+					// Card in the triage channel shows it closed
+					refreshRoleTicket(channel.getIdLong());
 
 					long authorId = db.tickets.getUserId(channel.getIdLong());
 
@@ -195,7 +206,10 @@ public class TicketUtil {
 			db.tickets.forceCloseTicket(channelId);
 			return;
 		}
-		unarchiveThread(channelId, () -> {}, () -> db.tickets.forceCloseTicket(channelId));
+		unarchiveThread(channelId, () -> {}, () -> {
+			db.tickets.forceCloseTicket(channelId);
+			refreshRoleTicket(channelId);
+		});
 	}
 
 	/**
@@ -297,5 +311,303 @@ public class TicketUtil {
 		).setEphemeral(true).queue();
 		// Log
 		bot.getGuildLogger().ticket.onCreate(guild, channel, event.getUser());
+	}
+
+	// ---------- Role request review: triage card, claims, reminders ----------
+
+	// Reminders sent for one request before reviewers are left alone
+	private static final int MAX_REMINDERS = 3;
+
+	// A request the claimer is waiting on the requester for is given back after this long
+	private static final long REQUESTER_WAIT_LIMIT_SECONDS = TimeUnit.HOURS.toSeconds(24);
+
+	/** Channel where role requests are announced, {@code null} when not set up or not usable. */
+	@Nullable
+	public TextChannel getTriageChannel(@NotNull Guild guild) {
+		Long channelId = db.getTicketSettings(guild).getTriageChannelId();
+		if (channelId == null) return null;
+		TextChannel channel = guild.getTextChannelById(channelId);
+		return channel != null && channel.canTalk() ? channel : null;
+	}
+
+	/**
+	 * Tells the reviewers about a role request: with a card in the triage channel when there is one,
+	 * otherwise by pinging them in the ticket. Does nothing twice for one ticket.
+	 */
+	public void notifyRoleReviewers(@NotNull GuildMessageChannel thread) {
+		Guild guild = thread.getGuild();
+		TextChannel triage = getTriageChannel(guild);
+		if (triage == null) {
+			sendRoleTicketPing(thread, null, db.getTicketSettings(guild).getRoleSupportIds());
+			return;
+		}
+		TicketManager.RoleTicket ticket = db.tickets.getRoleTicket(thread.getIdLong());
+		if (ticket == null || ticket.cardMessageId() != null || ticket.closed()) return;
+
+		List<Long> supportRoleIds = db.getTicketSettings(guild).getRoleSupportIds();
+		var action = triage.sendMessageEmbeds(buildCardEmbed(guild, ticket))
+			.setComponents(buildCardRows(guild, ticket))
+			.setAllowedMentions(EnumSet.of(Message.MentionType.ROLE));
+		if (!supportRoleIds.isEmpty()) {
+			action = action.setContent(supportRoleIds.stream().map("<@&%s>"::formatted).collect(Collectors.joining(" ")));
+		}
+		action.queue(
+			msg -> db.tickets.setRoleCard(ticket.channelId(), triage.getIdLong(), msg.getIdLong()),
+			failure -> {
+				// The reviewers must still hear about it
+				App.getLogger().warn("Failed to post role request card in guild {}", guild.getId(), failure);
+				sendRoleTicketPing(thread, null, supportRoleIds);
+			}
+		);
+	}
+
+	// Rendering
+
+	@NotNull
+	private String roleMentions(List<String> roleIds, DiscordLocale locale) {
+		return roleIds.stream()
+			.filter(v -> !v.isBlank())
+			.map(v -> {
+				if (v.equals(TicketManager.OTHER_ROLE)) return "+" + bot.getLocaleUtil().getLocalized(locale, "bot.ticketing.embeds.other");
+				return v.charAt(0) == 't' ? "<@&%s>*".formatted(v.substring(1)) : "<@&%s>".formatted(v);
+			})
+			.collect(Collectors.joining(" "));
+	}
+
+	@NotNull
+	private MessageEmbed buildCardEmbed(@NotNull Guild guild, @NotNull TicketManager.RoleTicket t) {
+		var lu = bot.getLocaleUtil();
+		DiscordLocale locale = lu.getGuildLocale(guild);
+
+		StringBuilder status = new StringBuilder();
+		Integer color; // null leaves the embed without a color stripe
+		if (t.isApproved()) {
+			status.append(lu.getLocalized(locale, "ticket.triage.approved").formatted("<@%s>".formatted(t.modId())));
+			color = Constants.COLOR_SUCCESS;
+		} else if (t.claimedBy() != null) {
+			status.append(lu.getLocalized(locale, t.waitingOnRequester() ? "ticket.triage.waiting_requester" : "ticket.triage.taken")
+					.formatted("<@%s>".formatted(t.claimedBy())))
+				.append(" <t:%d:R>".formatted(t.claimTime()));
+			color = db.getGuildSettings(guild).getColor();
+		} else if (t.reminders() > 0) {
+			status.append(lu.getLocalized(locale, "ticket.triage.overdue"));
+			color = Constants.COLOR_FAILURE;
+		} else {
+			status.append(lu.getLocalized(locale, "ticket.triage.waiting"));
+			color = Constants.COLOR_WARNING;
+		}
+		if (t.closed()) {
+			status.append("\n").append(lu.getLocalized(locale, "ticket.triage.closed"));
+			color = null;
+		}
+
+		// The thread is deleted once closed, its mention would show as unknown - use the name it was given instead
+		String ticketChannel = t.closed()
+			? "`#%s-%d`".formatted(lu.getLocalized(locale, "ticket.role"), t.ticketId())
+			: "<#%s>".formatted(t.channelId());
+
+		return new EmbedBuilder()
+			.setColor(color == null ? null : new java.awt.Color(color))
+			.setTitle(lu.getLocalized(locale, "ticket.triage.title").formatted(t.ticketId()))
+			.setDescription("**%s**: <@%s>\n**%s**: %s\n**%s**: %s\n\n%s".formatted(
+				lu.getLocalized(locale, "ticket.triage.requester"), t.userId(),
+				lu.getLocalized(locale, "ticket.triage.roles"), roleMentions(t.roleIds(), locale),
+				lu.getLocalized(locale, "ticket.triage.ticket"), ticketChannel,
+				status
+			))
+			.build();
+	}
+
+	/** Take, or release once taken - nothing when the request is approved or closed. */
+	@NotNull
+	private List<ActionRow> buildCardRows(@NotNull Guild guild, @NotNull TicketManager.RoleTicket t) {
+		if (t.closed() || t.isApproved()) return List.of();
+		var lu = bot.getLocaleUtil();
+		DiscordLocale locale = lu.getGuildLocale(guild);
+		Button button = t.claimedBy() == null
+			? Button.primary("ticket:take:" + t.channelId(), lu.getLocalized(locale, "ticket.triage.take")).withEmoji(Emoji.fromUnicode("✋"))
+			: Button.secondary("ticket:release:" + t.channelId(), lu.getLocalized(locale, "ticket.triage.release"));
+		return List.of(ActionRow.of(button));
+	}
+
+	/** Buttons under the request in the ticket: approve, close, and the claim state. */
+	@NotNull
+	public ActionRow buildRoleControls(@NotNull Guild guild, @NotNull TicketManager.RoleTicket t, boolean closeEnabled) {
+		var lu = bot.getLocaleUtil();
+		DiscordLocale locale = lu.getGuildLocale(guild);
+		Button approve = Button.success("ticket:role_approve", lu.getLocalized(locale, "ticket.role_approve")).withDisabled(t.isApproved());
+		Button close = Button.danger("ticket:close", lu.getLocalized(locale, "ticket.close")).withEmoji(Emoji.fromUnicode("🔒")).withDisabled(!closeEnabled);
+		if (t.isApproved()) return ActionRow.of(approve, close);
+		if (t.claimedBy() == null) {
+			return ActionRow.of(approve, close, Button.primary("ticket:claim", lu.getLocalized(locale, "ticket.claim")));
+		}
+		Member claimer = guild.getMemberById(t.claimedBy());
+		String name = claimer == null ? String.valueOf(t.claimedBy()) : claimer.getEffectiveName();
+		return ActionRow.of(
+			approve, close,
+			Button.primary("ticket:claimed", MessageUtil.limitString(lu.getLocalized(locale, "ticket.claimed").formatted(name), 80)).asDisabled(),
+			Button.secondary("ticket:unclaim", lu.getLocalized(locale, "ticket.unclaim"))
+		);
+	}
+
+	/** Brings the triage card and the buttons in the ticket in line with the stored state. */
+	public void refreshRoleTicket(long channelId) {
+		TicketManager.RoleTicket t = db.tickets.getRoleTicket(channelId);
+		if (t == null) return;
+		Guild guild = bot.JDA.getGuildById(t.guildId());
+		if (guild == null) return;
+		ErrorHandler ignore = new ErrorHandler().ignore(ErrorResponse.UNKNOWN_MESSAGE, ErrorResponse.UNKNOWN_CHANNEL, ErrorResponse.MISSING_ACCESS);
+
+		if (t.cardChannelId() != null && t.cardMessageId() != null) {
+			TextChannel card = guild.getTextChannelById(t.cardChannelId());
+			if (card != null) {
+				var edit = card.editMessageEmbedsById(t.cardMessageId(), buildCardEmbed(guild, t))
+					.setComponents(buildCardRows(guild, t));
+				// Reviewers' ping is dropped from a closed request
+				if (t.closed()) edit = edit.setContent("");
+				edit.queue(null, ignore);
+			}
+		}
+		if (t.controlMessageId() != null && !t.closed()) {
+			GuildMessageChannel thread = bot.JDA.getChannelById(GuildMessageChannel.class, channelId);
+			if (thread != null) {
+				thread.editMessageComponentsById(t.controlMessageId(), buildRoleControls(guild, t, true)).queue(null, ignore);
+			}
+		}
+	}
+
+	// Claims
+
+	/** Puts the reviewer into the private ticket - they were not pulled in by a ping. */
+	private void addToThread(Guild guild, long threadId, User user) {
+		ThreadChannel thread = guild.getThreadChannelById(threadId);
+		if (thread != null) {
+			thread.addThreadMember(user).queue(null, _ -> {});
+			return;
+		}
+		// Archived - JDA does not cache those
+		unarchiveThread(threadId, () -> CompletableFuture.delayedExecutor(3, TimeUnit.SECONDS).execute(() -> {
+			ThreadChannel unarchived = guild.getThreadChannelById(threadId);
+			if (unarchived != null) unarchived.addThreadMember(user).queue(null, _ -> {});
+		}), () -> {});
+	}
+
+	private void sendThreadNotice(Guild guild, long threadId, String text) {
+		GuildMessageChannel thread = bot.JDA.getChannelById(GuildMessageChannel.class, threadId);
+		if (thread == null) return;
+		thread.sendMessageEmbeds(new EmbedBuilder().setColor(db.getGuildSettings(guild).getColor()).setDescription(text).build())
+			.setAllowedMentions(Collections.emptyList())
+			.queue(null, new ErrorHandler().ignore(ErrorResponse.UNKNOWN_CHANNEL));
+	}
+
+	/** Reply under the triage card that pings the reviewers. */
+	private void pingFromCard(Guild guild, TicketManager.RoleTicket t, String text) {
+		if (t.cardChannelId() == null || t.cardMessageId() == null) return;
+		TextChannel card = guild.getTextChannelById(t.cardChannelId());
+		if (card == null || !card.canTalk()) return;
+		String roles = db.getTicketSettings(guild).getRoleSupportIds().stream().map("<@&%s>"::formatted).collect(Collectors.joining(" "));
+		card.sendMessage((roles.isEmpty() ? "" : roles + " ") + text)
+			.setMessageReference(t.cardMessageId())
+			.failOnInvalidReply(false)
+			.setAllowedMentions(EnumSet.of(Message.MentionType.ROLE))
+			.queue(null, new ErrorHandler().ignore(ErrorResponse.UNKNOWN_MESSAGE, ErrorResponse.MISSING_ACCESS, ErrorResponse.MISSING_PERMISSIONS));
+	}
+
+	/** The reviewer holds the claim now - let them into the ticket and update what everybody sees. */
+	public void onRoleClaimed(@NotNull Guild guild, long threadId, @NotNull User claimer) {
+		var lu = bot.getLocaleUtil();
+		addToThread(guild, threadId, claimer);
+		sendThreadNotice(guild, threadId, lu.getLocalized(lu.getGuildLocale(guild), "ticket.triage.taken_notice").formatted(claimer.getAsMention()));
+		refreshRoleTicket(threadId);
+	}
+
+	/** The claim was given up, by the reviewer, an admin or after idling. Reviewers are pinged to take over. */
+	public void onRoleReleased(@NotNull Guild guild, long threadId, @NotNull String noticeKey, @NotNull String pingKey, @NotNull String who) {
+		var lu = bot.getLocaleUtil();
+		DiscordLocale locale = lu.getGuildLocale(guild);
+		sendThreadNotice(guild, threadId, lu.getLocalized(locale, noticeKey).formatted(who));
+		refreshRoleTicket(threadId);
+		TicketManager.RoleTicket t = db.tickets.getRoleTicket(threadId);
+		if (t != null) pingFromCard(guild, t, lu.getLocalized(locale, pingKey).formatted("<#%s>".formatted(threadId)));
+	}
+
+	// Approved request with nothing left to discuss is closed after this long
+	private static final long APPROVED_CLOSE_DELAY_SECONDS = 60;
+
+	/**
+	 * Approval changes the card and the buttons for everyone.
+	 * Unless the requester also asked for a role not on the list, the ticket is closed shortly after.
+	 */
+	public void onRoleApproved(long threadId) {
+		refreshRoleTicket(threadId);
+
+		TicketManager.RoleTicket t = db.tickets.getRoleTicket(threadId);
+		if (t == null || t.closed() || t.roleIds().contains(TicketManager.OTHER_ROLE)) return;
+		Guild guild = bot.JDA.getGuildById(t.guildId());
+		if (guild == null) return;
+
+		var lu = bot.getLocaleUtil();
+		DiscordLocale locale = lu.getGuildLocale(guild);
+		long closeAt = Instant.now().getEpochSecond() + APPROVED_CLOSE_DELAY_SECONDS;
+		sendThreadNotice(guild, threadId, lu.getLocalized(locale, "ticket.triage.approved_closing").formatted("<t:%d:R>".formatted(closeAt)));
+
+		CompletableFuture.delayedExecutor(APPROVED_CLOSE_DELAY_SECONDS, TimeUnit.SECONDS).execute(() -> {
+			// Closed by hand in the meantime
+			if (db.tickets.isClosed(threadId)) return;
+			closeTicket(threadId, null, lu.getLocalized(locale, "ticket.triage.approved_closed"),
+				failure -> App.getLogger().warn("Failed to auto-close approved role request {}", threadId, failure));
+		});
+	}
+
+	/**
+	 * Follows whose turn it is on a held request. Once the claimer writes, the request waits for the requester and the
+	 * short timeout does not apply; when the requester answers, the claimer is on the clock again.
+	 */
+	public void onRoleTicketMessage(long channelId, long authorId) {
+		TicketManager.RoleTicket t = db.tickets.getRoleTicket(channelId);
+		if (t == null || t.closed() || t.isApproved() || t.claimedBy() == null) return;
+
+		if (authorId == t.claimedBy()) {
+			db.tickets.setRoleTurn(channelId, true);
+			// The card only changes when the turn does
+			if (!t.waitingOnRequester()) refreshRoleTicket(channelId);
+		} else if (authorId == t.userId() && t.waitingOnRequester()) {
+			db.tickets.setRoleTurn(channelId, false);
+			refreshRoleTicket(channelId);
+		}
+	}
+
+	// Reminders
+
+	/**
+	 * Requests nobody took get a reminder, and requests whose reviewer went quiet are given back.
+	 * Both are decided by the guild's timeout, see {@link TicketSettingsManager.TicketSettings#getClaimTimeoutMinutes()}.
+	 */
+	public void checkRoleTickets() {
+		long now = Instant.now().getEpochSecond();
+		var lu = bot.getLocaleUtil();
+		for (TicketManager.RoleTicket t : db.tickets.getOpenRoleTicketsWithCard()) {
+			Guild guild = bot.JDA.getGuildById(t.guildId());
+			if (guild == null) continue;
+			int timeout = db.getTicketSettings(guild).getClaimTimeoutMinutes();
+			if (timeout <= 0) continue;
+			// A claimer waiting for the requester gets a day, one that is expected to answer only the guild's timeout
+			long limit = t.claimedBy() != null && t.waitingOnRequester() ? REQUESTER_WAIT_LIMIT_SECONDS : timeout * 60L;
+			if (now - t.claimTime() < limit) continue;
+
+			if (t.claimedBy() != null) {
+				db.tickets.releaseRole(t.channelId());
+				onRoleReleased(guild, t.channelId(),
+					t.waitingOnRequester() ? "ticket.triage.released_waiting" : "ticket.triage.released_idle",
+					"ticket.triage.available", "<@%s>".formatted(t.claimedBy()));
+			} else if (t.reminders() < MAX_REMINDERS) {
+				db.tickets.addRoleReminder(t.channelId());
+				refreshRoleTicket(t.channelId());
+				TicketManager.RoleTicket updated = db.tickets.getRoleTicket(t.channelId());
+				if (updated != null) {
+					pingFromCard(guild, updated, lu.getLocalized(lu.getGuildLocale(guild), "ticket.triage.reminder").formatted("<#%s>".formatted(t.channelId())));
+				}
+			}
+		}
 	}
 }

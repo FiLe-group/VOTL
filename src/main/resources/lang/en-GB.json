@@ -166,6 +166,34 @@
 		"rename": "Rename",
 		"role": "role",
 		"role_approve": "Approve all",
+		"triage": {
+			"title": "Role request #%s",
+			"requester": "Requester",
+			"roles": "Roles",
+			"ticket": "Ticket",
+			"waiting": "🟡 Waiting for a reviewer",
+			"overdue": "⚠️ Waiting for a long time",
+			"taken": "🔵 Taken by %s",
+			"waiting_requester": "🟣 Taken by %s - waiting for the requester",
+			"approved": "✅ Approved by %s",
+			"closed": "🔒 Closed",
+			"take": "Take",
+			"release": "Release",
+			"taken_notice": "%s took this request and is reviewing it.",
+			"approved_closing": "This request is approved, the ticket will close %s.",
+			"approved_closed": "Request approved",
+			"taken_reply": "You took the request: %s",
+			"released_notice": "%s gave this request back.",
+			"released_idle": "%s was idle, so the request was given back.",
+			"released_waiting": "%s waited a day for the requester, so the request was given back.",
+			"available": "Request %s is available again - take it if you can.",
+			"reminder": "Request %s is still waiting for a reviewer.",
+			"errors": {
+				"taken": "This request is already taken.",
+				"not_claimer": "This request is being reviewed by someone else. Only they or an admin can do this.",
+				"approved": "This request is already approved."
+			}
+		},
 		"role_title": "Requested roles",
 		"role_header": "**provide the following information:**",
 		"role_proof": "Proofs as requested by moderator.",
@@ -2690,7 +2718,7 @@
 				},
 				"settings": {
 					"help": "Manage global settings for tickets (to view settings - don't select options)",
-					"usage": "settings [delete pings] [other roles] [role tickets support] [allow close] [transcripts] [delay role ping] [cloud_transcripts]",
+					"usage": "settings [delete pings] [other roles] [role tickets support] [allow close] [transcripts] [delay role ping] [triage channel] [claim timeout] [cloud_transcripts]",
 					"delete_pings": {
 						"name": "delete_pings",
 						"help": "When creating new ticket, delete user/moderator pings?"
@@ -2731,6 +2759,19 @@
 					"changed_transcript": "\n> Transcripts will be created for **%s** tickets.",
 					"changed_delay_ping": "\n> Delay reviewer ping until requester replies: %s",
 					"changed_cloud": "\n> Send transcript to author as cloud link: %s",
+					"triage_channel": {
+						"name": "triage_channel",
+						"help": "Channel where role requests are announced to reviewers, who take them there"
+					},
+					"claim_timeout": {
+						"name": "claim_timeout",
+						"help": "Minutes until an untaken request is reminded, or an idle reviewer's request is released (0 - off)"
+					},
+					"triage_invalid": "Select a text channel.",
+					"triage_no_access": "The bot can't send embeds in %s.",
+					"changed_triage": "\n> Role requests are announced in %s. Reviewers are added to the ticket when they take it.",
+					"changed_claim_timeout": "\n> Request reminder timeout: **%s**",
+					"view_triage": "\n\n> Triage channel: %s\n> Request reminder timeout: **%s**",
 					"cloud_not_configured": "File cloud upload is not configured for this bot. Ask the bot owner to set it up."
 				}
 			},

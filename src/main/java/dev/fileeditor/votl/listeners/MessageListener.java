@@ -62,10 +62,11 @@ public class MessageListener extends ListenerAdapter {
 			if (tickets.isOpenChannel(channelId) && tickets.isRoleTicket(channelId)) {
 				Long requesterId = tickets.getPendingRolePing(channelId);
 				if (requesterId != null && requesterId == event.getAuthor().getIdLong()) {
-					List<Long> supportRoleIds = bot.getDBUtil().ticketSettings.getSettings(guildId).getRoleSupportIds();
 					tickets.setRolePinged(channelId);
-					bot.getTicketUtil().sendRoleTicketPing(event.getChannel().asThreadChannel(), null, supportRoleIds);
+					bot.getTicketUtil().notifyRoleReviewers(event.getChannel().asThreadChannel());
 				}
+				// A reviewer holding the request is not idle while they write
+				bot.getTicketUtil().onRoleTicketMessage(channelId, event.getAuthor().getIdLong());
 			}
 		}
 

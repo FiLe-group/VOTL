@@ -136,6 +136,7 @@ public class GuildListener extends ListenerAdapter {
 		ignoreExc(() -> db.levels.removeExemptChannel(guildId, channelId));
 		db.voice.remove(channelId);
 		db.tickets.forceCloseTicket(channelId);
+		bot.getTicketUtil().refreshRoleTicket(channelId);
 
 		GuildSettings guildSettings = db.getGuildSettings(guildId);
 		if (matches(guildSettings.getReportChannelId(), channelId))

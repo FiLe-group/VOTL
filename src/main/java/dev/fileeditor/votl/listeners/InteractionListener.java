@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -32,6 +33,7 @@ import dev.fileeditor.votl.utils.database.DBUtil;
 import dev.fileeditor.votl.utils.database.managers.ServerBlacklistManager;
 import dev.fileeditor.votl.utils.database.managers.CaseManager.CaseData;
 import dev.fileeditor.votl.utils.database.managers.RoleManager;
+import dev.fileeditor.votl.utils.database.managers.TicketManager;
 import dev.fileeditor.votl.utils.database.managers.TicketTagManager.Tag;
 import dev.fileeditor.votl.utils.exception.FormatterException;
 import dev.fileeditor.votl.utils.file.lang.LocaleUtil;
@@ -196,6 +198,13 @@ public class InteractionListener extends ListenerAdapter {
 						case "cancel" -> runButtonInteraction(event, Cooldown.BUTTON_TICKET_CANCEL, () -> buttonTicketCloseCancel(event));
 						case "claim" -> runButtonInteraction(event, Cooldown.BUTTON_TICKET_CLAIM, () -> buttonTicketClaim(event));
 						case "unclaim" -> runButtonInteraction(event, Cooldown.BUTTON_TICKET_UNCLAIM, () -> buttonTicketUnclaim(event));
+						// Buttons on the role request card in the triage channel, the ticket is in the ID
+						case "take" -> {
+							if (actions.length > 2) runButtonInteraction(event, Cooldown.BUTTON_TICKET_CLAIM, () -> buttonRoleTake(event, castLong(actions[2])));
+						}
+						case "release" -> {
+							if (actions.length > 2) runButtonInteraction(event, Cooldown.BUTTON_TICKET_UNCLAIM, () -> buttonRoleRelease(event, castLong(actions[2])));
+						}
 					}
 				}
 				case "tag" -> {
@@ -563,6 +572,8 @@ public class InteractionListener extends ListenerAdapter {
 			else
 				finalRoleIds.add(role.getId());
 		});
+		// Kept so approval knows the request needs more than the listed roles
+		if (otherRole) finalRoleIds.add(TicketManager.OTHER_ROLE);
 
 		int ticketId = 1 + db.tickets.lastIdByTag(guildId, 0);
 		event.getChannel().asTextChannel().createThreadChannel(lu.getGuildText(event, "ticket.role")+"-"+ticketId, true)
@@ -577,9 +588,12 @@ public class InteractionListener extends ListenerAdapter {
 					!delayRolePing
 				);
 
-				// Ping the requester now; reviewers are pinged immediately too, unless delayed until they reply
-				bot.getTicketUtil().sendRoleTicketPing(channel, event.getMember().getIdLong(), delayRolePing ? Collections.emptyList() : supportRoleIds);
-				
+				// Ping the requester now. Reviewers hear about it immediately too, unless delayed until the requester replies -
+				// in the triage channel when there is one (the ticket stays quiet until somebody takes it), else by a ping here
+				boolean triage = bot.getTicketUtil().getTriageChannel(guild) != null;
+				bot.getTicketUtil().sendRoleTicketPing(channel, event.getMember().getIdLong(), delayRolePing || triage ? Collections.emptyList() : supportRoleIds);
+				if (triage && !delayRolePing) bot.getTicketUtil().notifyRoleReviewers(channel);
+
 				String rolesString = String.join(" ", add.stream().map(Role::getAsMention).collect(Collectors.joining(" ")), (otherRole ? lu.getGuildText(event, "bot.ticketing.embeds.other") : ""));
 				// A media link in a role's description (e.g. how to gather proof) is shown as media below the ticket instead
 				Map<Role, MediaLinkUtil.MediaSplit> descriptions = new LinkedHashMap<>();
@@ -599,13 +613,16 @@ public class InteractionListener extends ListenerAdapter {
 						lu.getGuildText(event, "ticket.role_footer")
 					))
 					.build();
-				Button approve = Button.success("ticket:role_approve", lu.getGuildText(event, "ticket.role_approve"));
-				Button close = Button.danger("ticket:close", lu.getGuildText(event, "ticket.close")).withEmoji(Emoji.fromUnicode("🔒")).asDisabled();
+				TicketManager.RoleTicket created = db.tickets.getRoleTicket(channel.getIdLong());
 				channel.sendMessageEmbeds(embed)
 					.setAllowedMentions(Collections.emptyList())
-					.setComponents(ActionRow.of(approve, close))
+					.setComponents(created == null
+						? ActionRow.of(Button.success("ticket:role_approve", lu.getGuildText(event, "ticket.role_approve")))
+						: bot.getTicketUtil().buildRoleControls(guild, created, false))
 					.queue(msg -> {
-						msg.editMessageComponents(ActionRow.of(approve, close.asEnabled())).queueAfter(10, TimeUnit.SECONDS);
+						db.tickets.setRoleControlMessage(channel.getIdLong(), msg.getIdLong());
+						// Close is enabled a little later, and the buttons show the claim state by then
+						CompletableFuture.delayedExecutor(10, TimeUnit.SECONDS).execute(() -> bot.getTicketUtil().refreshRoleTicket(channel.getIdLong()));
 						// Sent as plain links, so Discord embeds each of them - images, GIFs and videos alike
 						if (mediaString != null) {
 							channel.sendMessage(mediaString)
@@ -656,6 +673,13 @@ public class InteractionListener extends ListenerAdapter {
 			sendError(event, "bot.ticketing.listener.is_closed");
 			return;
 		}
+		// One reviewer at a time - approving takes a free request, anybody else is turned away
+		TicketManager.RoleTicket state = db.tickets.getRoleTicket(channelId);
+		if (state != null && state.isApproved()) {
+			sendError(event, "ticket.triage.errors.approved", "<@%s>".formatted(state.modId()));
+			return;
+		}
+		if (denyRoleReview(event, event.getMember(), channelId, true)) return;
 		Guild guild = event.getGuild();
 		Long userId = db.tickets.getUserId(channelId);
 
@@ -727,6 +751,7 @@ public class InteractionListener extends ListenerAdapter {
 				.queue(_ -> {
 					bot.getGuildLogger().role.onApproved(member, event.getMember(), guild, roles, ticketId);
 					db.tickets.setClaimed(channelId, event.getMember().getIdLong());
+					bot.getTicketUtil().onRoleApproved(channelId);
 					event.getHook().sendMessageEmbeds(bot.getEmbedUtil().getEmbed(event)
 						.setDescription(lu.getGuildText(event, "bot.ticketing.listener.role_added"))
 						.setColor(Constants.COLOR_SUCCESS)
@@ -740,6 +765,93 @@ public class InteractionListener extends ListenerAdapter {
 					).queue(null, new ErrorHandler().ignore(ErrorResponse.CANNOT_SEND_TO_USER, ErrorResponse.NO_MUTUAL_GUILDS)));
 				}, failure -> sendError(event, "bot.ticketing.listener.role_failed", failure.getMessage()));
 		}, failure -> sendError(event, "bot.ticketing.listener.no_member", failure.getMessage()));
+	}
+
+	// Role request review - one reviewer at a time
+
+	/**
+	 * Blocks a reviewer that is not the one holding a role request: the claimer and admins pass.
+	 * @param takeIfFree whether a request nobody holds is taken by this reviewer - approving takes it, closing does not
+	 * @return {@code true} if the action must stop, the reason is already sent
+	 */
+	private boolean denyRoleReview(IReplyCallback event, Member member, long channelId, boolean takeIfFree) {
+		TicketManager.RoleTicket ticket = db.tickets.getRoleTicket(channelId);
+		if (ticket == null) return false;
+
+		Long claimer = ticket.claimedBy();
+		if (claimer == null && takeIfFree) {
+			if (db.tickets.claimRole(channelId, member.getIdLong())) return false;
+			// Somebody was quicker
+			TicketManager.RoleTicket current = db.tickets.getRoleTicket(channelId);
+			claimer = current == null ? null : current.claimedBy();
+		}
+		if (claimer == null || claimer == member.getIdLong()) return false;
+		if (bot.getCheckUtil().hasAccess(member, AccessPermission.ADMIN)) return false;
+		sendError(event, "ticket.triage.errors.not_claimer", "<@%s>".formatted(claimer));
+		return true;
+	}
+
+	/** Takes a role request - from its card in the triage channel or from the ticket itself. */
+	private void buttonRoleTake(ButtonInteractionEvent event, long threadId) {
+		Guild guild = event.getGuild();
+		Member member = event.getMember();
+		assert guild != null && member != null;
+		if (denyTicketAction(db.getTicketSettings(guild).getRoleSupportIds(), member)) {
+			sendError(event, "errors.interaction.no_access", "Ticket support or Admin permission");
+			return;
+		}
+		TicketManager.RoleTicket ticket = db.tickets.getRoleTicket(threadId);
+		if (ticket == null || ticket.closed()) {
+			sendError(event, "bot.ticketing.listener.is_closed");
+			// A stale card is cleaned up
+			bot.getTicketUtil().refreshRoleTicket(threadId);
+			return;
+		}
+		if (ticket.isApproved()) {
+			sendError(event, "ticket.triage.errors.approved", "<@%s>".formatted(ticket.modId()));
+			bot.getTicketUtil().refreshRoleTicket(threadId);
+			return;
+		}
+		boolean alreadyMine = ticket.claimedBy() != null && ticket.claimedBy() == member.getIdLong();
+		if (!db.tickets.claimRole(threadId, member.getIdLong())) {
+			TicketManager.RoleTicket current = db.tickets.getRoleTicket(threadId);
+			sendError(event, "ticket.triage.errors.taken", current == null || current.claimedBy() == null ? null : "<@%s>".formatted(current.claimedBy()));
+			bot.getTicketUtil().refreshRoleTicket(threadId);
+			return;
+		}
+		if (alreadyMine) {
+			bot.getTicketUtil().refreshRoleTicket(threadId);
+		} else {
+			bot.getTicketUtil().onRoleClaimed(guild, threadId, event.getUser());
+		}
+		event.getHook().sendMessageEmbeds(bot.getEmbedUtil().getEmbed(Constants.COLOR_SUCCESS)
+			.setDescription(lu.getGuildText(event, "ticket.triage.taken_reply", "<#%s>".formatted(threadId)))
+			.build()
+		).setEphemeral(true).queue();
+	}
+
+	/** Gives a role request back - the reviewer holding it or an admin may. */
+	private void buttonRoleRelease(ButtonInteractionEvent event, long threadId) {
+		Guild guild = event.getGuild();
+		Member member = event.getMember();
+		assert guild != null && member != null;
+		TicketManager.RoleTicket ticket = db.tickets.getRoleTicket(threadId);
+		if (ticket == null || ticket.closed()) {
+			sendError(event, "bot.ticketing.listener.is_closed");
+			bot.getTicketUtil().refreshRoleTicket(threadId);
+			return;
+		}
+		if (ticket.claimedBy() == null) {
+			// Already free - the card was stale
+			bot.getTicketUtil().refreshRoleTicket(threadId);
+			return;
+		}
+		if (ticket.claimedBy() != member.getIdLong() && !bot.getCheckUtil().hasAccess(member, AccessPermission.ADMIN)) {
+			sendError(event, "ticket.triage.errors.not_claimer", "<@%s>".formatted(ticket.claimedBy()));
+			return;
+		}
+		db.tickets.releaseRole(threadId);
+		bot.getTicketUtil().onRoleReleased(guild, threadId, "ticket.triage.released_notice", "ticket.triage.available", event.getUser().getAsMention());
 	}
 
 	private void buttonTicketClose(ButtonInteractionEvent event) {
@@ -787,6 +899,8 @@ public class InteractionListener extends ListenerAdapter {
 				}
 			}
 		}
+		// A role request held by a reviewer is closed by them, or an admin - not by another reviewer
+		if (!isAuthor && denyRoleReview(event, event.getMember(), channelId, false)) return;
 		// Close
 		String reason = isAuthor
 			? lu.getGuildText(event, "bot.ticketing.listener.closed_author")
@@ -837,6 +951,10 @@ public class InteractionListener extends ListenerAdapter {
 	// Ticket management
 	private void buttonTicketClaim(ButtonInteractionEvent event) {
 		assert event.getMember() != null;
+		if (db.tickets.isRoleTicket(event.getChannelIdLong())) {
+			buttonRoleTake(event, event.getChannelIdLong());
+			return;
+		}
 		if (!bot.getCheckUtil().resolve(event.getMember()).has(AccessPermission.TICKET_SUPPORT)) {
 			// User has no Helper's access or higher to approve role request
 			sendError(event, "errors.interaction.no_access");
@@ -862,6 +980,10 @@ public class InteractionListener extends ListenerAdapter {
 
 	private void buttonTicketUnclaim(ButtonInteractionEvent event) {
 		assert event.getMember() != null;
+		if (db.tickets.isRoleTicket(event.getChannelIdLong())) {
+			buttonRoleRelease(event, event.getChannelIdLong());
+			return;
+		}
 		if (!bot.getCheckUtil().resolve(event.getMember()).has(AccessPermission.TICKET_SUPPORT)) {
 			// User has no Helper's access or higher to approve role request
 			sendError(event, "errors.interaction.no_access");
@@ -1758,6 +1880,13 @@ public class InteractionListener extends ListenerAdapter {
 		}
 		final Guild guild = event.getGuild();
 		assert guild != null && event.getMember() != null;
+		// Somebody else may have approved, or taken the request, while the form was open
+		TicketManager.RoleTicket state = db.tickets.getRoleTicket(channelId);
+		if (state != null && state.isApproved()) {
+			sendError(event, "ticket.triage.errors.approved", "<@%s>".formatted(state.modId()));
+			return;
+		}
+		if (denyRoleReview(event, event.getMember(), channelId, true)) return;
 		final long userId = db.tickets.getUserId(channelId);
 
 		// Get roles and tempRoles
@@ -1808,6 +1937,7 @@ public class InteractionListener extends ListenerAdapter {
 				.queue(_ -> {
 					// Set claimed
 					db.tickets.setClaimed(channelId, event.getMember().getIdLong());
+					bot.getTicketUtil().onRoleApproved(channelId);
 					// Add tempRoles to db and log them
 					roleDurations.forEach((id, duration) -> {
 						ignoreExc(() ->

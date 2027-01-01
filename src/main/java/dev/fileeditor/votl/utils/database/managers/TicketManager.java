@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,6 +15,7 @@ import java.util.stream.Stream;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import dev.fileeditor.votl.objects.constants.Constants;
+import dev.fileeditor.votl.utils.CastUtil;
 import dev.fileeditor.votl.utils.database.ConnectionUtil;
 import dev.fileeditor.votl.utils.database.LiteBase;
 import org.jspecify.annotations.Nullable;
@@ -142,6 +144,9 @@ public class TicketManager extends LiteBase {
 			"channelId", Long.class);
 	}
 
+	/** Stored among a role request's role IDs when the requester asked for a role not on the list. */
+	public static final String OTHER_ROLE = "0";
+
 	public List<String> getRoleIds(long channelId) {
 		String data = selectOne("SELECT roleIds FROM %s WHERE (channelId=%s)".formatted(table, channelId), "roleIds", String.class);
 		if (data == null) return Collections.emptyList();
@@ -193,6 +198,109 @@ public class TicketManager extends LiteBase {
 			NOT_TICKET
 		));
 		return (tagId == null || tagId == NOT_TICKET) ? null : tagId;
+	}
+
+	// Role ticket claims - who is reviewing a request. Separate from modId, which on a role ticket is
+	// the approver only and is what the stats count.
+
+	private static final Set<String> ROLE_STATE_COLUMNS = Set.of(
+		"ticketId", "userId", "guildId", "channelId", "modId", "closed", "roleIds",
+		"claimedBy", "claimTime", "cardChannelId", "cardMessageId", "controlMessageId", "reminders", "waitingOnRequester"
+	);
+
+	/**
+	 * Review state of a role ticket.
+	 * @param modId approver, {@code null} until approved
+	 * @param claimedBy reviewer that took the request, {@code null} if nobody did
+	 * @param claimTime when the request was last taken, released, reminded about, or when the claimer last wrote - epoch seconds
+	 * @param cardChannelId channel of the triage card, {@code null} without one
+	 * @param reminders how many times reviewers were reminded about it waiting
+	 * @param waitingOnRequester the claimer wrote last, so the request waits for the requester and not for the claimer
+	 */
+	public record RoleTicket(int ticketId, long userId, long guildId, long channelId, @Nullable Long modId, boolean closed,
+							 List<String> roleIds, @Nullable Long claimedBy, long claimTime,
+							 @Nullable Long cardChannelId, @Nullable Long cardMessageId, @Nullable Long controlMessageId, int reminders,
+							 boolean waitingOnRequester) {
+		public boolean isApproved() {
+			return modId != null;
+		}
+	}
+
+	private static RoleTicket toRoleTicket(Map<String, Object> data) {
+		String roles = (String) data.get("roleIds");
+		return new RoleTicket(
+			CastUtil.getOrDefault(data.get("ticketId"), 0), CastUtil.castLong(data.get("userId")), CastUtil.castLong(data.get("guildId")),
+			CastUtil.castLong(data.get("channelId")), CastUtil.castLong(data.get("modId")),
+			CastUtil.getOrDefault(data.get("closed"), 0) != 0,
+			roles == null || roles.isBlank() ? List.of() : List.of(roles.split(";")),
+			CastUtil.castLong(data.get("claimedBy")), CastUtil.getOrDefault(data.get("claimTime"), 0L),
+			CastUtil.castLong(data.get("cardChannelId")), CastUtil.castLong(data.get("cardMessageId")), CastUtil.castLong(data.get("controlMessageId")),
+			CastUtil.getOrDefault(data.get("reminders"), 0),
+			CastUtil.getOrDefault(data.get("waitingOnRequester"), 0) != 0
+		);
+	}
+
+	public @Nullable RoleTicket getRoleTicket(long channelId) {
+		Map<String, Object> data = selectOne("SELECT * FROM %s WHERE (channelId=%d AND tagId=0)".formatted(table, channelId), ROLE_STATE_COLUMNS);
+		return data == null ? null : toRoleTicket(data);
+	}
+
+	/** Open, not yet approved role tickets that have a triage card - the ones the reminder job looks after. */
+	public List<RoleTicket> getOpenRoleTicketsWithCard() {
+		return select("SELECT * FROM %s WHERE (tagId=0 AND closed=0 AND modId IS NULL AND cardMessageId IS NOT NULL)".formatted(table), ROLE_STATE_COLUMNS)
+			.stream().map(TicketManager::toRoleTicket).toList();
+	}
+
+	/**
+	 * Takes the request, if nobody has. Atomic, so of two simultaneous clicks only one wins.
+	 * @return whether this user now holds the claim - also when they already did
+	 */
+	public boolean claimRole(long channelId, long userId) {
+		try {
+			execute("UPDATE %s SET claimedBy=%d, claimTime=%d, reminders=0, waitingOnRequester=0 WHERE (channelId=%d AND tagId=0 AND closed=0 AND modId IS NULL AND claimedBy IS NULL)"
+				.formatted(table, userId, Instant.now().getEpochSecond(), channelId));
+		} catch (SQLException ignored) {}
+		Long claimer = selectOne("SELECT claimedBy FROM %s WHERE (channelId=%d)".formatted(table, channelId), "claimedBy", Long.class);
+		return claimer != null && claimer == userId;
+	}
+
+	public void releaseRole(long channelId) {
+		try {
+			execute("UPDATE %s SET claimedBy=NULL, claimTime=%d, reminders=0, waitingOnRequester=0 WHERE (channelId=%d AND tagId=0)"
+				.formatted(table, Instant.now().getEpochSecond(), channelId));
+		} catch (SQLException ignored) {}
+	}
+
+	/**
+	 * Whose turn it is on a held request. The clock restarts with every change of turn, and with every message of the claimer.
+	 * @param waitingOnRequester {@code true} once the claimer wrote - the request waits for the requester
+	 */
+	public void setRoleTurn(long channelId, boolean waitingOnRequester) {
+		try {
+			execute("UPDATE %s SET claimTime=%d, waitingOnRequester=%d WHERE (channelId=%d AND tagId=0 AND closed=0)"
+				.formatted(table, Instant.now().getEpochSecond(), waitingOnRequester ? 1 : 0, channelId));
+		} catch (SQLException ignored) {}
+	}
+
+	/** Another reminder went out for a request nobody took. */
+	public void addRoleReminder(long channelId) {
+		try {
+			execute("UPDATE %s SET reminders=reminders+1, claimTime=%d WHERE (channelId=%d AND tagId=0)"
+				.formatted(table, Instant.now().getEpochSecond(), channelId));
+		} catch (SQLException ignored) {}
+	}
+
+	public void setRoleCard(long channelId, long cardChannelId, long cardMessageId) {
+		try {
+			execute("UPDATE %s SET cardChannelId=%d, cardMessageId=%d, claimTime=%d WHERE (channelId=%d AND tagId=0)"
+				.formatted(table, cardChannelId, cardMessageId, Instant.now().getEpochSecond(), channelId));
+		} catch (SQLException ignored) {}
+	}
+
+	public void setRoleControlMessage(long channelId, long messageId) {
+		try {
+			execute("UPDATE %s SET controlMessageId=%d WHERE (channelId=%d AND tagId=0)".formatted(table, messageId, channelId));
+		} catch (SQLException ignored) {}
 	}
 
 	public int countTicketsByMod(long guildId, long modId, long afterEpoch, long beforeEpoch, boolean roleTag) {
