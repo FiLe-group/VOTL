@@ -3477,6 +3477,7 @@
 				},
 				"bad_channel": "Selected channel is not configured as game channel.",
 				"no_strikes": "This user has no game strikes in this channel.",
+				"unban_failed": "I could not lift the channel restriction, so the strike was not removed. Check my permissions in the channel and try again.",
 				"done": "Removed one game strike from %s in %s. Current count: `%d`/`%d`."
 			}
 		},

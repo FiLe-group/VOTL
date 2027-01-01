@@ -92,6 +92,10 @@ public class GameCmd extends SlashCommand {
 				return;
 			}
 
+			// Channel is no longer managed, so nobody should stay restricted in it
+			for (long userId : bot.getDBUtil().games.getBannedUsers(channel.getIdLong())) {
+				bot.getStrikeUtil().liftGameBan(channel, userId);
+			}
 			try {
 				bot.getDBUtil().games.removeChannel(channel.getIdLong());
 			} catch (SQLException ex) {
@@ -162,16 +166,22 @@ public class GameCmd extends SlashCommand {
 				return;
 			}
 
-			try {
-				bot.getDBUtil().games.clearStrikes(channel.getIdLong(), user.getIdLong());
-			} catch (SQLException ex) {
-				editErrorDatabase(event, ex, "clear strikes");
-				return;
-			}
+			bot.getStrikeUtil().unbanGame(channel, user.getIdLong()).thenAccept(lifted -> {
+				if (!lifted) {
+					editError(event, "bot.games.delgamestrike.unban_failed");
+					return;
+				}
+				try {
+					bot.getDBUtil().games.clearStrikes(channel.getIdLong(), user.getIdLong());
+				} catch (SQLException ex) {
+					editErrorDatabase(event, ex, "clear strikes");
+					return;
+				}
 
-			editEmbed(event, bot.getEmbedUtil().getEmbed(Constants.COLOR_SUCCESS)
-				.setDescription(lu.getGuildText(event, path+".done", user.getAsMention(), channel.getAsMention()))
-				.build());
+				editEmbed(event, bot.getEmbedUtil().getEmbed(Constants.COLOR_SUCCESS)
+					.setDescription(lu.getGuildText(event, path+".done", user.getAsMention(), channel.getAsMention()))
+					.build());
+			});
 		}
 	}
 

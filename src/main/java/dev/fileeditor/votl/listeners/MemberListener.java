@@ -27,6 +27,7 @@ import net.dv8tion.jda.api.audit.AuditLogEntry;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Role;
+import net.dv8tion.jda.api.entities.channel.middleman.GuildChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberRemoveEvent;
@@ -91,6 +92,12 @@ public class MemberListener extends ListenerAdapter {
 			}
 		} catch (Exception e) {
 			log.warn("Failed to assign persistent roles for {} @ {}\n{}", userId, guildId, e.getMessage());
+		}
+
+		// Restore game channel bans, the override is gone together with the member
+		for (long channelId : db.games.getBannedChannels(guildId, userId)) {
+			GuildChannel gameChannel = guild.getChannelById(GuildChannel.class, channelId);
+			if (gameChannel != null) bot.getStrikeUtil().applyGameBan(gameChannel, event.getMember());
 		}
 
 		// Check for active mute - then give timeout

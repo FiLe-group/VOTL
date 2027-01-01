@@ -414,7 +414,7 @@ public class StrikeUtil {
 		return new StrikeResult(type, caseData, executeStrike(locale, guild, target, amount, caseData.getRowId()));
 	}
 
-	public record GameStrikeResult(@NotNull CaseData caseData, int strikeCount) {}
+	public record GameStrikeResult(@NotNull CaseData caseData, int strikeCount, boolean banned) {}
 
 	/**
 	 * Saves the game strike and its case, bans the target from the channel when the limit is reached,
@@ -431,10 +431,15 @@ public class StrikeUtil {
 		);
 		final int strikeCount = bot.getDBUtil().games.countStrikes(channel.getIdLong(), target.getIdLong());
 
-		if (strikeCount >= maxStrikes) {
+		final boolean banned = strikeCount >= maxStrikes;
+		if (banned) {
+			// Persist first, so the ban is not lost when the channel permissions can not be changed right now
 			try {
-				channel.getPermissionContainer().upsertPermissionOverride(target).setDenied(GAME_DENY_PERMS).reason("Game ban").queue();
-			} catch (InsufficientPermissionException ignored) {}
+				bot.getDBUtil().games.setBanned(channel.getIdLong(), target.getIdLong(), true);
+			} catch (SQLException ex) {
+				App.getLogger().error("Game ban, failed to save the state for {} in {}", target.getId(), channel.getId(), ex);
+			}
+			applyGameBan(channel, target);
 		}
 
 		final GuildSettingsManager.DramaLevel dramaLevel = bot.getDBUtil().getGuildSettings(guild).getDramaLevel();
@@ -451,7 +456,80 @@ public class StrikeUtil {
 		if (dramaLevel.equals(GuildSettingsManager.DramaLevel.ALL)) {
 			sendGameDrama(guild, target, reason, channel, false);
 		}
-		return new GameStrikeResult(caseData, strikeCount);
+		return new GameStrikeResult(caseData, strikeCount, banned);
+	}
+
+	/**
+	 * Restricts the member in the game channel with a permission override, keeping the other bits of the override.
+	 * The persisted ban flag is the source of truth, this only brings the channel in line with it.
+	 * @return future with true when the override is in place, false when it could not be applied (logged).
+	 */
+	@NotNull
+	public CompletableFuture<Boolean> applyGameBan(@NotNull GuildChannel channel, @NotNull Member target) {
+		try {
+			return channel.getPermissionContainer().upsertPermissionOverride(target)
+				.deny(GAME_DENY_PERMS).reason("Game ban")
+				.submit()
+				.handle((_, failure) -> {
+					if (failure != null) {
+						App.getLogger().warn("Game ban, failed to restrict {} in {}: {}", target.getId(), channel.getId(), failure.getMessage());
+					}
+					return failure == null;
+				});
+		} catch (InsufficientPermissionException ex) {
+			App.getLogger().warn("Game ban, failed to restrict {} in {}: {}", target.getId(), channel.getId(), ex.getMessage());
+			return CompletableFuture.completedFuture(false);
+		}
+	}
+
+	/**
+	 * Removes only the game restriction from the user's override in the channel, other bits stay.
+	 * The override is deleted when nothing else is left in it. Works for users who left the guild.
+	 * @return future with true when the channel has no restriction left, false when it could not be lifted (logged).
+	 */
+	@NotNull
+	public CompletableFuture<Boolean> liftGameBan(@NotNull GuildChannel channel, long userId) {
+		final var override = channel.getPermissionContainer().getMemberPermissionOverrides().stream()
+			.filter(ov -> ov.getIdLong() == userId)
+			.findFirst().orElse(null);
+		if (override == null) return CompletableFuture.completedFuture(true);
+
+		try {
+			final boolean empty = override.getAllowedRaw() == 0 && (override.getDeniedRaw() & ~GAME_DENY_PERMS) == 0;
+			final CompletableFuture<?> action = empty
+				? override.delete().reason("Game ban lifted").submit()
+				: override.getManager().clear(GAME_DENY_PERMS).reason("Game ban lifted").submit();
+			return action.handle((_, failure) -> {
+				if (failure != null) {
+					App.getLogger().warn("Game ban, failed to lift for {} in {}: {}", userId, channel.getId(), failure.getMessage());
+				}
+				return failure == null;
+			});
+		} catch (InsufficientPermissionException ex) {
+			App.getLogger().warn("Game ban, failed to lift for {} in {}: {}", userId, channel.getId(), ex.getMessage());
+			return CompletableFuture.completedFuture(false);
+		}
+	}
+
+	/**
+	 * Clears the ban flag and lifts the channel restriction, if the user is banned there.
+	 * The flag is only cleared once the override is gone, so a failed lift stays recorded.
+	 * @return false when the user is still banned.
+	 */
+	@NotNull
+	public CompletableFuture<Boolean> unbanGame(@NotNull GuildChannel channel, long userId) {
+		final var games = bot.getDBUtil().games;
+		if (!games.isBanned(channel.getIdLong(), userId)) return CompletableFuture.completedFuture(true);
+		return liftGameBan(channel, userId).thenApply(lifted -> {
+			if (!lifted) return false;
+			try {
+				games.setBanned(channel.getIdLong(), userId, false);
+			} catch (SQLException ex) {
+				App.getLogger().error("Game ban, failed to clear the state for {} in {}", userId, channel.getId(), ex);
+				return false;
+			}
+			return true;
+		});
 	}
 
 	private void sendGameDrama(Guild guild, Member target, String reason, GuildChannel channel, boolean ping) {
@@ -479,7 +557,8 @@ public class StrikeUtil {
 	private static final int FILE_MAX_BYTES = 8 * 1024 * 1024;
 	private static final int FILES_MAX_BYTES = 20 * 1024 * 1024;
 	private static final int FILES_MAX = 10;
-	private static final long GAME_DENY_PERMS = Permission.getRaw(Permission.MESSAGE_SEND, Permission.MESSAGE_SEND_IN_THREADS, Permission.MESSAGE_ADD_REACTION, Permission.CREATE_PUBLIC_THREADS);
+	/** Permissions taken away from a user banned in a game channel. */
+	public static final long GAME_DENY_PERMS = Permission.getRaw(Permission.MESSAGE_SEND, Permission.MESSAGE_SEND_IN_THREADS, Permission.MESSAGE_ADD_REACTION, Permission.CREATE_PUBLIC_THREADS);
 
 	// The modal answer carries ids only, the message itself is kept for when the moderator submits
 	private final Cache<Long, Message> messageCache = Caffeine.newBuilder()

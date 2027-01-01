@@ -18,6 +18,7 @@ public class IrregularJobs extends Job {
 	private final GenerateReport generateReport = new GenerateReport();
 	private final ProcessCustomRoles processCustomRoles = new ProcessCustomRoles();
 	private final RepeatMessages repeatMessages = new RepeatMessages();
+	private final ReconcileGameBans reconcileGameBans = new ReconcileGameBans();
 
 	public IrregularJobs(App bot) {
 		super(bot, 1, 10, TimeUnit.MINUTES);
@@ -35,7 +36,8 @@ public class IrregularJobs extends Job {
 			removeExpiredPersistentRoles,
 			generateReport,
 			processCustomRoles,
-			repeatMessages
+			repeatMessages,
+			reconcileGameBans
 		);
 	}
 

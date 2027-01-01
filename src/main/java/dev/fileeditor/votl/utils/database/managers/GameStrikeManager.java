@@ -7,6 +7,7 @@ import org.jetbrains.annotations.Nullable;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 public class GameStrikeManager extends LiteBase {
 
@@ -57,6 +58,33 @@ public class GameStrikeManager extends LiteBase {
 
 	public Integer countStrikes(long channelId, long userId) {
 		return selectOne("SELECT count FROM %s WHERE (channelId=%s AND userId=%s)".formatted(strikes, channelId, userId), "count", Integer.class);
+	}
+
+	// Bans: persisted state of the channel restriction, the channel permission override follows it
+	public void setBanned(long channelId, long userId, boolean banned) throws SQLException {
+		execute("UPDATE %s SET banned=%s WHERE (channelId=%s AND userId=%s)".formatted(strikes, banned ? 1 : 0, channelId, userId));
+	}
+
+	public boolean isBanned(long channelId, long userId) {
+		Integer data = selectOne("SELECT banned FROM %s WHERE (channelId=%s AND userId=%s)".formatted(strikes, channelId, userId), "banned", Integer.class);
+		return data != null && data == 1;
+	}
+
+	/** Users restricted in the channel. */
+	public List<Long> getBannedUsers(long channelId) {
+		return select("SELECT userId FROM %s WHERE (channelId=%s AND banned=1)".formatted(strikes, channelId), "userId", Long.class);
+	}
+
+	/** Channels of the guild where the user is restricted. */
+	public List<Long> getBannedChannels(long guildId, long userId) {
+		return select("SELECT channelId FROM %s WHERE (guildId=%s AND userId=%s AND banned=1)".formatted(strikes, guildId, userId), "channelId", Long.class);
+	}
+
+	/** All bans of the bot as pairs of channel and user ids. */
+	public List<long[]> getAllBans() {
+		return select("SELECT channelId, userId FROM %s WHERE (banned=1)".formatted(strikes), Set.of("channelId", "userId")).stream()
+			.map(row -> new long[]{ ((Number) row.get("channelId")).longValue(), ((Number) row.get("userId")).longValue() })
+			.toList();
 	}
 
 	public void clearStrikes(long channelId, long userId) throws SQLException {
