@@ -291,6 +291,11 @@ public abstract class SlashCommand extends Interaction {
 		return options;
 	}
 
+	private static final EnumSet<AccessPermission> ADMIN_PERMS = EnumSet.of(
+		AccessPermission.ADMIN, AccessPermission.OWNER, AccessPermission.DEV,
+		AccessPermission.SYNC_GROUP_MANAGER, AccessPermission.BLACKLIST_MANAGE
+	);
+
 	/**
 	 * Builds CommandData for the SlashCommand upsert.
 	 * This code is executed when we need to upsert the command.
@@ -408,7 +413,7 @@ public abstract class SlashCommand extends Interaction {
 				data.addSubcommandGroups(groupData.values());
 		}
 
-		if (requiredPermission == AccessPermission.ADMIN || requiredPermission == AccessPermission.OWNER || requiredPermission == AccessPermission.DEV)
+		if (requiredPermission != null && ADMIN_PERMS.contains(requiredPermission))
 			data.setDefaultPermissions(DefaultMemberPermissions.DISABLED);
 		else if (userPermissions.length > 0)
 			data.setDefaultPermissions(DefaultMemberPermissions.enabledFor(userPermissions));
