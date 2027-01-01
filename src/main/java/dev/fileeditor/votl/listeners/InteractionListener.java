@@ -2260,6 +2260,12 @@ public class InteractionListener extends ListenerAdapter {
 		createCustomRole(event, event.getGuild(), request, event.getMember().getIdLong(), null);
 	}
 
+	/** Text inputs reject a blank pre-filled value, no value leaves them empty. */
+	@Nullable
+	private static String blankToNull(@Nullable String value) {
+		return value == null || value.isBlank() ? null : value;
+	}
+
 	private void buttonCustomRoleModify(ButtonInteractionEvent event, long requestId) {
 		assert event.getGuild() != null && event.getMember() != null;
 		if (!isReviewer(event)) {
@@ -2279,7 +2285,7 @@ public class InteractionListener extends ListenerAdapter {
 				lu.getLocalized(locale, "bot.roles.custom_role.modal.modify.title"))
 			.addComponents(
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.name"),
-					TextInput.create("name", TextInputStyle.SHORT).setMaxLength(100).setValue(request.roleName).setRequired(true).build()),
+					TextInput.create("name", TextInputStyle.SHORT).setMaxLength(100).setValue(blankToNull(request.roleName)).setRequired(true).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.color_mode"),
 					net.dv8tion.jda.api.components.radiogroup.RadioGroup.create("colorMode")
 						.addOption("solid",
@@ -2292,9 +2298,9 @@ public class InteractionListener extends ListenerAdapter {
 							isGradient)
 						.setRequired(true).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.color1"),
-					TextInput.create("color1", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(request.color1 != null ? request.color1 : "").setRequired(true).build()),
+					TextInput.create("color1", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(blankToNull(request.color1)).setRequired(true).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.color2"),
-					TextInput.create("color2", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(request.color2 != null && !request.color2.isBlank() ? request.color2 : "").setRequired(false).build()),
+					TextInput.create("color2", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(blankToNull(request.color2)).setRequired(false).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.icon"),
 					lu.getLocalized(locale, "bot.roles.custom_role.modal.request.icon_keep"),
 					AttachmentUpload.create("icon").setMaxValues(1).setRequired(false).build())
@@ -2487,7 +2493,7 @@ public class InteractionListener extends ListenerAdapter {
 				lu.getLocalized(locale, "bot.roles.custom_role.modal.edit_request.title"))
 			.addComponents(
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.name"),
-					TextInput.create("name", TextInputStyle.SHORT).setMaxLength(100).setValue(prefillName).setRequired(true).build()),
+					TextInput.create("name", TextInputStyle.SHORT).setMaxLength(100).setValue(blankToNull(prefillName)).setRequired(true).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.color_mode"),
 					net.dv8tion.jda.api.components.radiogroup.RadioGroup.create("colorMode")
 						.addOption("solid",
@@ -2500,12 +2506,12 @@ public class InteractionListener extends ListenerAdapter {
 							wasGradient)
 						.setRequired(true).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.color1"),
-					TextInput.create("color1", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(prefillColor1).setRequired(true).build()),
+					TextInput.create("color1", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(blankToNull(prefillColor1)).setRequired(true).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.color2"),
-					TextInput.create("color2", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(prefillColor2).setRequired(false).build()),
+					TextInput.create("color2", TextInputStyle.SHORT).setMaxLength(7).setPlaceholder("#RRGGBB").setValue(blankToNull(prefillColor2)).setRequired(false).build()),
 				Label.of(lu.getLocalized(locale, "bot.roles.custom_role.modal.request.icon"),
 					lu.getLocalized(locale, "bot.roles.custom_role.modal.request.icon_keep"),
-					AttachmentUpload.create("icon").setMaxValues(1).build())
+					AttachmentUpload.create("icon").setMaxValues(1).setRequired(false).build())
 			)
 			.build();
 		event.replyModal(modal).queue(null, new ErrorHandler().ignore(ErrorResponse.UNKNOWN_INTERACTION));
