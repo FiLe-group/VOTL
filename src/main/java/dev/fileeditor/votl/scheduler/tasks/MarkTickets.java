@@ -27,10 +27,7 @@ public class MarkTickets implements Task {
 	public void handle(App bot) {
 		bot.getDBUtil().tickets.getOpenedChannels().forEach(channelId -> {
 			GuildMessageChannel channel = bot.JDA.getChannelById(GuildMessageChannel.class, channelId);
-			if (channel == null) {
-				bot.getTicketUtil().handleMissingChannel(channelId);
-				return;
-			}
+			if (channel == null) return; // Handled by UnarchiveTickets
 
 			Guild guild = channel.getGuild();
 			Duration autocloseTime = bot.getDBUtil().getTicketSettings(guild).getAutocloseTime();

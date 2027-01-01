@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 
 public class IrregularJobs extends Job {
 
+	private final UnarchiveTickets unarchiveTickets = new UnarchiveTickets();
 	private final MarkTickets markTickets = new MarkTickets();
 	private final CloseMarkedTickets closeMarkedTickets = new CloseMarkedTickets();
 	private final CloseEmptyTickets closeEmptyTickets = new CloseEmptyTickets();
@@ -25,6 +26,7 @@ public class IrregularJobs extends Job {
 	@Override
 	public void run() {
 		handleTask(
+			unarchiveTickets,
 			markTickets,
 			closeMarkedTickets,
 			closeEmptyTickets,

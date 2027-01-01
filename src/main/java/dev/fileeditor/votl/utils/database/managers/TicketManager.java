@@ -46,6 +46,11 @@ public class TicketManager extends LiteBase {
 		return openChannels.contains(channelId);
 	}
 
+	/** Channels of all open tickets, as a copy - closing a ticket while iterating is safe. */
+	public Set<Long> getOpenChannelIds() {
+		return Set.copyOf(openChannels);
+	}
+
 	/* tags:
 	 *  0 - role request ticket
 	 *  1+ - custom tags
