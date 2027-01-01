@@ -908,7 +908,7 @@ public class GroupCmd extends SlashCommand {
 				int groupSize = bot.getDBUtil().group.countMembers(groupId);
 
 				EmbedBuilder builder = bot.getEmbedUtil().getEmbed()
-					.setAuthor(lu.getGuildText(event, "logger.groups.title",
+					.setAuthor(lu.getGuildText(event, "logger.group.title",
 						groupName, groupId
 					)).setDescription(lu.getGuildText(event, path+".embed_short",
 						masterGuild==null ? "~UNKNOWN GUILD~" : masterGuild.getName(),

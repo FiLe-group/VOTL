@@ -524,7 +524,7 @@ public class CustomRoleCmd extends SlashCommand {
 			if (pending != null) {
 				eb.addField(lu.getGuildText(event, path+".pending_request"),
 					"**%s** — %s".formatted(pending.roleName,
-						lu.getGuildText(event, "bot.roles.custom_role.review.status.pending")), false);
+						lu.getGuildText(event, "bot.roles.custom_role.review.status_pending")), false);
 			}
 
 			if (roleId == null && pending == null) {

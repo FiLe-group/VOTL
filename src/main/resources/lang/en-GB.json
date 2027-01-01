@@ -1667,6 +1667,7 @@
 						"help": "Select Group"
 					},
 					"is_member": "Could not sync kick, as specified user is inside this server.\nUse `/kick` to kick them firstly.",
+					"no_guilds": "There are no servers in the selected Group.",
 					"embed_title": "Are you sure you want to kick this user from all Group servers?",
 					"button_confirm": "YES",
 					"done": "Kick sync in progress! Results will be posted in logs channel.",
@@ -1804,7 +1805,8 @@
 					"is_shared": "Selected Group is set as `Shared`. Unable to add manage permission to any server in this Group.",
 					"embed_title": "Server",
 					"embed_value": "Select server from the list below.",
-					"done": "Successfully set permission to `%s` for server __%s__ in Group `%s`."
+					"done": "Successfully set permission for server __%s__ in Group `%s`.",
+					"manage_change": "\n> Server can perform actions in the Group: %s"
 				},
 				"join": {
 					"help": "Join the Group",
@@ -3148,6 +3150,7 @@
 					"requested_by": "Requested by",
 					"status": "Status",
 					"status_approved": "Approved",
+					"status_pending": "Pending",
 					"status_rejected": "Rejected",
 					"reviewer": "Reviewed by",
 					"approved_done": "Custom role %s approved and created.",
