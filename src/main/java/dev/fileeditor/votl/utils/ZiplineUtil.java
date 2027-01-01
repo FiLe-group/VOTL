@@ -140,7 +140,9 @@ public class ZiplineUtil {
 	 * @see #rehost(String)
 	 */
 	public CompletableFuture<String> rehost(@NotNull String sourceUrl, @NotNull String expiresIn) {
-		return rehost(sourceUrl, expiresIn, null);
+		// Not reused between uploads (unlike avatars), so every link lives for the full expiresIn
+		final String name = "media-%s-%d".formatted(sha256(sourceUrl).substring(0, 16), Instant.now().getEpochSecond());
+		return rehost(sourceUrl, expiresIn, name);
 	}
 
 	/**
@@ -150,11 +152,21 @@ public class ZiplineUtil {
 		if (!isEnabled()) return CompletableFuture.completedFuture(sourceUrl);
 
 		CompletableFuture<String> future = new CompletableFuture<>();
-		Request download = new Request.Builder().url(sourceUrl).get().build();
+		final String webp = webpUrl(sourceUrl);
+		download(webp, sourceUrl, future, expiresIn, fixedName);
+		return future;
+	}
+
+	/**
+	 * Downloads {@code url} and uploads it. If {@code url} differs from {@code sourceUrl} and isn't available,
+	 * falls back to {@code sourceUrl}.
+	 */
+	private void download(String url, String sourceUrl, CompletableFuture<String> future, String expiresIn, @Nullable String fixedName) {
+		Request download = new Request.Builder().url(url).get().build();
 		client.newCall(download).enqueue(new Callback() {
 			@Override
 			public void onFailure(@NotNull Call call, @NotNull IOException ex) {
-				log.warn("Failed to download media for re-hosting: {}", sourceUrl, ex);
+				log.warn("Failed to download media for re-hosting: {}", url, ex);
 				future.complete(null);
 			}
 
@@ -163,20 +175,47 @@ public class ZiplineUtil {
 				try (response) {
 					ResponseBody body = response.body();
 					if (!response.isSuccessful() || body.contentLength() > MAX_SIZE) {
-						log.debug("Media not available for re-hosting ({}): {}", response.code(), sourceUrl);
+						if (!url.equals(sourceUrl)) {
+							// WebP version not available, upload the original
+							download(sourceUrl, sourceUrl, future, expiresIn, fixedName);
+							return;
+						}
+						log.debug("Media not available for re-hosting ({}): {}", response.code(), url);
 						future.complete(null);
 						return;
 					}
 					byte[] data = body.bytes();
-					upload(data, body.contentType(), fileName(sourceUrl), expiresIn, false, fixedName)
-						.thenAccept(url -> future.complete(url == null ? sourceUrl : url));
+					upload(data, body.contentType(), fileName(url), expiresIn, false, fixedName)
+						.thenAccept(link -> future.complete(link == null ? sourceUrl : link));
 				} catch (IOException ex) {
-					log.warn("Failed to read media for re-hosting: {}", sourceUrl, ex);
+					log.warn("Failed to read media for re-hosting: {}", url, ex);
 					future.complete(null);
 				}
 			}
 		});
-		return future;
+	}
+
+	/**
+	 * Discord CDN serves images as WebP on request.
+	 * @return the same image as WebP (animated stays animated); the URL itself if it isn't a convertible CDN image
+	 */
+	static String webpUrl(String url) {
+		try {
+			URI uri = URI.create(url);
+			String host = uri.getHost();
+			String path = uri.getPath();
+			if (host == null || path == null || !(host.equals("cdn.discordapp.com") || host.equals("media.discordapp.net"))) return url;
+			String ext = extension(path).toLowerCase();
+			if (!(ext.equals(".png") || ext.equals(".jpg") || ext.equals(".jpeg") || ext.equals(".gif"))) return url;
+			String base = uri.getScheme() + "://" + host + path.substring(0, path.length() - ext.length()) + ".webp";
+			String query = uri.getRawQuery();
+			if (ext.equals(".gif") && (query == null || !query.contains("animated="))) {
+				query = (query == null ? "" : query + "&") + "animated=true";
+			}
+			return query == null ? base : base + "?" + query;
+		} catch (IllegalArgumentException ex) {
+			return url;
+		}
 	}
 
 	/**
@@ -232,7 +271,7 @@ public class ZiplineUtil {
 		assert baseUrl != null;
 		// Hash of the avatar URL (contains user ID and image hash) - same avatar, same name
 		final String name = "avatar-%s-%d".formatted(sha256(url).substring(0, 16), period);
-		final String existing = baseUrl + "/raw/" + name + extension(fileName(url));
+		final String existing = baseUrl + "/raw/" + name + extension(fileName(webpUrl(url)));
 		return exists(existing).thenCompose(exists -> exists
 			? CompletableFuture.completedFuture(existing)
 			: rehost(url, expiresIn, name).thenApply(link -> url.equals(link) ? null : link) // upload failed
