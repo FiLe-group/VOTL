@@ -6,15 +6,20 @@ import dev.fileeditor.votl.App;
 import dev.fileeditor.votl.objects.ExpType;
 import dev.fileeditor.votl.utils.RandomUtil;
 import dev.fileeditor.votl.utils.database.managers.LevelManager;
+import dev.fileeditor.votl.utils.database.managers.LevelRolesManager;
+import net.dv8tion.jda.api.Permission;
+import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.GuildVoiceState;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.channel.ChannelType;
 import net.dv8tion.jda.api.entities.channel.unions.AudioChannelUnion;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
+import net.dv8tion.jda.api.exceptions.ErrorHandler;
+import net.dv8tion.jda.api.requests.ErrorResponse;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -135,19 +140,42 @@ public class LevelUtil {
 			if (informLevelUp(newLevel)) {
 				bot.getGuildLogger().level.onLevelUp(member, newLevel, expType);
 			}
-			// give role
-			Set<Long> roleIds = bot.getDBUtil().levelRoles.getRoles(member.getGuild().getIdLong(), newLevel, expType);
-			if (roleIds.isEmpty()) return;
-
-			Set<Role> addRoles = new HashSet<>();
-			roleIds.forEach(roleId -> {
-				Role role = member.getGuild().getRoleById(roleId);
-				if (role == null) return;
-				addRoles.add(role);
-			});
-
-			member.getGuild().modifyMemberRoles(member, addRoles, null).reason("New level: "+newLevel).queue();
+			// give roles, including those missing for levels reached earlier
+			syncLevelRoles(member, player);
 		}
+	}
+
+	private void syncLevelRoles(@NotNull Member member, @NotNull LevelManager.PlayerData player) {
+		Guild guild = member.getGuild();
+		LevelRolesManager.LevelRoleData data = bot.getDBUtil().levelRoles.getAllLevels(guild.getIdLong());
+		if (data.isEmpty()) return;
+
+		Member self = guild.getSelfMember();
+		if (!self.hasPermission(Permission.MANAGE_ROLES)) return;
+
+		LevelRolesManager.RoleSelection selection = data.select(
+			getLevelFromExperience(player.getExperience(ExpType.TEXT)),
+			getLevelFromExperience(player.getExperience(ExpType.VOICE)),
+			bot.getDBUtil().levels.getSettings(guild).isReplaceRoles(),
+			roleId -> {
+				Role role = guild.getRoleById(roleId);
+				return role != null && !role.isManaged() && !role.isPublicRole() && self.canInteract(role);
+			}
+		);
+
+		List<Role> memberRoles = member.getRoles();
+		List<Role> addRoles = selection.keep().stream()
+			.map(guild::getRoleById)
+			.filter(role -> role != null && !memberRoles.contains(role))
+			.toList();
+		List<Role> removeRoles = memberRoles.stream()
+			.filter(role -> selection.drop().contains(role.getIdLong()))
+			.toList();
+		if (addRoles.isEmpty() && removeRoles.isEmpty()) return;
+
+		guild.modifyMemberRoles(member, addRoles, removeRoles)
+			.reason("Level roles")
+			.queue(null, new ErrorHandler().ignore(ErrorResponse.UNKNOWN_MEMBER));
 	}
 
 	public void removeExperience(@NotNull Member member, int amount, ExpType expType) {

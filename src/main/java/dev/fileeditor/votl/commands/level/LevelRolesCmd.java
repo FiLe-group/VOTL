@@ -63,15 +63,17 @@ public class LevelRolesCmd extends SlashCommand {
 				editError(event, "errors.option.role_interact", denyReason);
 				return;
 			}
-			if (bot.getDBUtil().levelRoles.countLevels(event.getGuild().getIdLong()) >= Limits.LEVEL_ROLES) {
+			int typeValue = event.optInteger("type", 0);
+			ExpType type = ExpType.values()[typeValue];
+			LevelRolesManager.LevelRoleData data = bot.getDBUtil().levelRoles.getAllLevels(event.getGuild().getIdLong());
+			// Replacing an existing entry does not add to the count
+			if (!data.exists(level, type) && data.size() >= Limits.LEVEL_ROLES) {
 				editErrorLimit(event, "level roles", Limits.LEVEL_ROLES);
 				return;
 			}
 
-			int typeValue = event.optInteger("type", 0);
-			ExpType type = ExpType.values()[typeValue];
 			try {
-				bot.getDBUtil().levelRoles.add(event.getGuild().getIdLong(), level, role.getId(), true, type);
+				bot.getDBUtil().levelRoles.add(event.getGuild().getIdLong(), level, role.getId(), type);
 			} catch (SQLException ex) {
 				editErrorDatabase(event, ex, "level roles set");
 				return;
@@ -91,7 +93,11 @@ public class LevelRolesCmd extends SlashCommand {
 			this.path = "bot.level.level_roles.remove";
 			this.options = List.of(
 				new OptionData(OptionType.INTEGER, "level", lu.getText(path+".level.help"), true)
-					.setRequiredRange(1, 10_000)
+					.setRequiredRange(1, 10_000),
+				new OptionData(OptionType.INTEGER, "type", lu.getText(path+".type.help"))
+					.addChoice("ALL", 0)
+					.addChoice("Text levels", 1)
+					.addChoice("Voice levels", 2)
 			);
 		}
 
@@ -100,13 +106,17 @@ public class LevelRolesCmd extends SlashCommand {
 			assert event.getGuild() != null;
 			int level = event.optInteger("level");
 
-			if (!bot.getDBUtil().levelRoles.getAllLevels(event.getGuild().getIdLong()).existsAtLevel(level)) {
+			// Without a type, every entry at this level is removed
+			ExpType type = event.hasOption("type") ? ExpType.values()[event.optInteger("type")] : null;
+
+			LevelRolesManager.LevelRoleData data = bot.getDBUtil().levelRoles.getAllLevels(event.getGuild().getIdLong());
+			if (type == null ? !data.existsAtLevel(level) : !data.exists(level, type)) {
 				editError(event, path+".empty");
 				return;
 			}
 
 			try {
-				bot.getDBUtil().levelRoles.remove(event.getGuild().getIdLong(), level);
+				bot.getDBUtil().levelRoles.remove(event.getGuild().getIdLong(), level, type);
 			} catch (SQLException ex) {
 				editErrorDatabase(event, ex, "level roles remove");
 				return;
@@ -136,31 +146,28 @@ public class LevelRolesCmd extends SlashCommand {
 				return;
 			}
 
-			StringBuilder response = new StringBuilder("**Text:**");
-			Map<Integer, Set<Long>> allRoles = data.getAllRoles(ExpType.TEXT);
-			if (allRoles.isEmpty()) {
-				response.append("\n*none*");
-			} else {
-				allRoles.forEach((level, roles) ->
-					response.append("\n> `%5d` - ".formatted(level))
-						.append(roles.stream().map("<@&%s>"::formatted).collect(Collectors.joining(", ")))
-				);
-			}
-			response.append("\n\n**Voice:**");
-			allRoles = data.getAllRoles(ExpType.VOICE);
-			if (allRoles.isEmpty()) {
-				response.append("\n*none*");
-			} else {
-				allRoles.forEach((level, roles) ->
-					response.append("\n> `%5d` - ".formatted(level))
-						.append(roles.stream().map("<@&%s>"::formatted).collect(Collectors.joining(", ")))
-				);
-			}
+			StringBuilder response = new StringBuilder();
+			appendRoles(response, "All", data.getRoles(ExpType.TOTAL));
+			appendRoles(response, "Text", data.getRoles(ExpType.TEXT));
+			appendRoles(response, "Voice", data.getRoles(ExpType.VOICE));
 
 			editEmbed(event, bot.getEmbedUtil().getEmbed()
 				.setTitle(lu.getGuildText(event, path+".title"))
 				.setDescription(response.toString())
 				.build()
+			);
+		}
+
+		private void appendRoles(StringBuilder response, String title, Map<Integer, Set<Long>> roles) {
+			if (!response.isEmpty()) response.append("\n\n");
+			response.append("**").append(title).append(":**");
+			if (roles.isEmpty()) {
+				response.append("\n*none*");
+				return;
+			}
+			roles.forEach((level, roleIds) ->
+				response.append("\n> `%5d` - ".formatted(level))
+					.append(roleIds.stream().map("<@&%s>"::formatted).collect(Collectors.joining(", ")))
 			);
 		}
 	}

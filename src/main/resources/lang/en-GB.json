@@ -822,7 +822,7 @@
 				},
 				"levels": {
 					"help": "Manage leveling settings (to view settings - don't select options)",
-					"usage": "levels [enable?] [voice enable?]",
+					"usage": "levels [enable?] [voice enable?] [role mode?]",
 					"enable": {
 						"name": "enable",
 						"help": "Enable leveling in this server"
@@ -831,10 +831,15 @@
 						"name": "voice_enable",
 						"help": "Enable levels for voice activity"
 					},
+					"role_mode": {
+						"name": "role_mode",
+						"help": "Level roles: stack them, or replace lower with higher"
+					},
 					"embed_view": "**Leveling settings**",
 					"embed_changes": "**Updated leveling settings**",
 					"changed_enabled": "\n> Enabled: %s",
-					"changed_voice": "\n> Voice activity xp enabled: %s"
+					"changed_voice": "\n> Voice activity xp enabled: %s",
+					"changed_role_mode": "\n> Level roles: %s"
 				},
 				"drama": {
 					"help": "Manage drama channel",
@@ -3429,11 +3434,16 @@
 				},
 				"remove": {
 					"help": "Remove roles from level",
-					"usage": "remove <level>",
+					"usage": "remove <level> [type]",
 					"level": {
 						"name": "level",
 						"help": "Remove role from which level"
 					},
+					"type": {
+						"name": "type",
+						"help": "Remove only this type. All types if not selected"
+					},
+					"empty": "No roles set for this level.",
 					"done": "Cleared roles for `%s` level."
 				},
 				"view": {

@@ -54,7 +54,7 @@ public class LevelManager extends LiteBase {
 	}
 
 	private Map<String, Object> getSettingsData(long guildId) {
-		return selectOne("SELECT * FROM %s WHERE (guildId=%d)".formatted(TABLE_SETTINGS, guildId), Set.of("enabled", "exemptChannels", "voiceEnabled"));
+		return selectOne("SELECT * FROM %s WHERE (guildId=%d)".formatted(TABLE_SETTINGS, guildId), Set.of("enabled", "exemptChannels", "voiceEnabled", "replaceRoles"));
 	}
 
 	public void remove(long guildId) throws SQLException {
@@ -87,6 +87,11 @@ public class LevelManager extends LiteBase {
 	public void setVoiceEnabled(long guildId, boolean enabled) throws SQLException {
 		invalidateSettings(guildId);
 		execute("INSERT INTO %s(guildId, voiceEnabled) VALUES (%d, %d) ON CONFLICT(guildId) DO UPDATE SET voiceEnabled=%<d".formatted(TABLE_SETTINGS, guildId, enabled?1:0));
+	}
+
+	public void setReplaceRoles(long guildId, boolean replace) throws SQLException {
+		invalidateSettings(guildId);
+		execute("INSERT INTO %s(guildId, replaceRoles) VALUES (%d, %d) ON CONFLICT(guildId) DO UPDATE SET replaceRoles=%<d".formatted(TABLE_SETTINGS, guildId, replace?1:0));
 	}
 
 	public void invalidateSettings(long guildId) {
@@ -212,13 +217,14 @@ public class LevelManager extends LiteBase {
 	}
 
 	public static class LevelSettings {
-		private final boolean enabled, voiceEnabled;
+		private final boolean enabled, voiceEnabled, replaceRoles;
 		private final Set<Long> exemptChannels;
 
 		public LevelSettings() {
 			this.enabled = false;
 			this.exemptChannels = Set.of();
 			this.voiceEnabled = true;
+			this.replaceRoles = false;
 		}
 
 		public LevelSettings(Map<String, Object> data) {
@@ -231,6 +237,7 @@ public class LevelManager extends LiteBase {
 				Set.of()
 			);
 			this.voiceEnabled = (int) requireNonNull(data.get("voiceEnabled"))==1;
+			this.replaceRoles = (int) requireNonNull(data.get("replaceRoles"))==1;
 		}
 
 		public boolean isEnabled() {
@@ -247,6 +254,11 @@ public class LevelManager extends LiteBase {
 
 		public boolean isVoiceEnabled() {
 			return enabled && voiceEnabled;
+		}
+
+		/** Whether a higher level role replaces the lower ones, instead of stacking with them. */
+		public boolean isReplaceRoles() {
+			return replaceRoles;
 		}
 	}
 

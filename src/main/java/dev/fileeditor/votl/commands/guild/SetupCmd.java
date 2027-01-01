@@ -541,7 +541,10 @@ public class SetupCmd extends SlashCommand {
 			this.path = "bot.guild.setup.levels";
 			this.options = List.of(
 				new OptionData(OptionType.BOOLEAN, "enable", lu.getText(path+".enable.help")),
-				new OptionData(OptionType.BOOLEAN, "voice_enable", lu.getText(path+".voice_enable.help"))
+				new OptionData(OptionType.BOOLEAN, "voice_enable", lu.getText(path+".voice_enable.help")),
+				new OptionData(OptionType.INTEGER, "role_mode", lu.getText(path+".role_mode.help"))
+					.addChoice("Stack", 0)
+					.addChoice("Replace", 1)
 			);
 		}
 
@@ -556,6 +559,7 @@ public class SetupCmd extends SlashCommand {
 
 				response.append("\n> Leveling enabled: ").append(settings.isEnabled()?Constants.SUCCESS:Constants.FAILURE);
 				response.append("\n> Grant xp for voice activity: ").append(settings.isVoiceEnabled()?Constants.SUCCESS:Constants.FAILURE);
+				response.append("\n> Level roles: ").append(settings.isReplaceRoles()?"Replace":"Stack");
 
 				editEmbed(event, bot.getEmbedUtil().getEmbed()
 					.setDescription(lu.getGuildText(event, path+".embed_view"))
@@ -585,6 +589,17 @@ public class SetupCmd extends SlashCommand {
 						return;
 					}
 					response.append(lu.getGuildText(event, path+".changed_voice", enabled ? Constants.SUCCESS : Constants.FAILURE));
+				}
+				if (event.hasOption("role_mode")) {
+					final boolean replace = event.optInteger("role_mode") == 1;
+
+					try {
+						bot.getDBUtil().levels.setReplaceRoles(event.getGuild().getIdLong(), replace);
+					} catch (SQLException ex) {
+						editErrorDatabase(event, ex, "leveling settings set role mode");
+						return;
+					}
+					response.append(lu.getGuildText(event, path+".changed_role_mode", replace ? "Replace" : "Stack"));
 				}
 
 				if (response.isEmpty()) {
